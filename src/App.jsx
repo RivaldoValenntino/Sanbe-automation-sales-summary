@@ -13,6 +13,7 @@ import {
   Stethoscope,
   History,
   ExternalLink,
+  Building2,
 } from 'lucide-react';
 import {
   bulkUpsertMappings,
@@ -38,9 +39,7 @@ import {
   parsePeriodMonthYear,
 } from './lib/pasteParser.js';
 import {
-  buildDoctorRecapItems,
   buildHospitalAllDoctorsRecap,
-  calculateRecapTotals,
   resolveGridRows,
 } from './lib/recapEngine.js';
 import HandsontableInputGrid from './components/HandsontableInputGrid.jsx';
@@ -53,17 +52,6 @@ import DiscountMasterManager from './components/DiscountMasterManager.jsx';
 import HistoryManager from './components/HistoryManager.jsx';
 import SupabaseGuideModal from './components/SupabaseGuideModal.jsx';
 import SearchableSelect from './components/SearchableSelect.jsx';
-
-const SAMPLE_PDF_10_26_ROWS = [
-  { hospital_item_name: 'AMOXSAN DROP', satuan_rs: 'BOTOL', unit: 1, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-  { hospital_item_name: 'CINAM 1.5 GRAM INJ', satuan_rs: 'VIAL', unit: 43, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-  { hospital_item_name: 'PUMPITOR 40MG INJ', satuan_rs: 'VIAL', unit: 20, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-  { hospital_item_name: 'SANMOL 500 MG TAB', satuan_rs: 'TABLET', unit: 67, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-  { hospital_item_name: 'SPORETIK 200MG KAPSUL', satuan_rs: 'KAPSUL', unit: 101, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-  { hospital_item_name: 'SPORETIK 100 MG/5 ML DRY SIRUP', satuan_rs: 'BOTOL', unit: 47, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-  { hospital_item_name: 'SANPRIMA SIRUP', satuan_rs: 'BOTOL', unit: 9, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-  { hospital_item_name: 'TREMENZA TABLET', satuan_rs: 'TABLET', unit: 162, doctor_name: 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A', supplier: 'SANBE' },
-];
 
 const VALID_TABS = ['workspace', 'history', 'doctors', 'mapping', 'products', 'discounts'];
 const VALID_STEPS = ['input', 'discount', 'preview'];
@@ -106,32 +94,28 @@ export default function App() {
 
   const [mainTab, setMainTab] = useState(initialRoute.tab);
   const [workStep, setWorkStep] = useState(initialRoute.step);
-  const [previewMode, setPreviewMode] = useState('single');
   const [guideOpen, setGuideOpen] = useState(false);
   const [toast, setToast] = useState(null);
 
-  // State aktif laporan & komponen concat NIO
+  // State aktif laporan per Rumah Sakit (default kosong saat awal buka tanpa parameter ?rs=)
   const [selectedHospitalId, setSelectedHospitalId] = useState('');
+  const [adminHospitalId, setAdminHospitalId] = useState('');
   const [activeRecapId, setActiveRecapId] = useState(null);
-  const [reportTitle, setReportTitle] = useState('MONITOR SALES APOTEK RS MELINDA 2');
-  const [nioHospitalCode, setNioHospitalCode] = useState('003R');
-  const [doctorSeqCode, setDoctorSeqCode] = useState('031');
+  const [reportTitle, setReportTitle] = useState('MONITOR SALES APOTEK');
+  const [nioHospitalCode, setNioHospitalCode] = useState('');
   const [teamCode, setTeamCode] = useState('BF1');
   const [nioStaticCode, setNioStaticCode] = useState('A/10');
   const [periodMonth, setPeriodMonth] = useState('11');
   const [periodYear, setPeriodYear] = useState('26');
-  const [manualNioOverride, setManualNioOverride] = useState('');
 
-  const [selectedDoctorId, setSelectedDoctorId] = useState('');
-  const [doctorName, setDoctorName] = useState('');
-  const [selectedDoctorFilter, setSelectedDoctorFilter] = useState('');
+  const [activeDiscountDoctorKey, setActiveDiscountDoctorKey] = useState('');
   const [discountPct, setDiscountPct] = useState(10);
   const [footerLeft, setFooterLeft] = useState('');
   const [footerRight, setFooterRight] = useState('');
   const [showDoctorFooter, setShowDoctorFooter] = useState(true);
   const [useShortPdfName, setUseShortPdfName] = useState(true);
 
-  const [filterOptions, setFilterOptions] = useState({
+  const [filterOptions] = useState({
     includeMi: true,
     includeRacikan: true,
     includeJkn: false,
@@ -140,7 +124,7 @@ export default function App() {
 
   const [rawRows, setRawRows] = useState([]);
   const [recapOverridesByDoctor, setRecapOverridesByDoctor] = useState({});
-  const [pdfDraftPage, setPdfDraftPage] = useState(null);
+  const [pdfDraftPagesByDoctor, setPdfDraftPagesByDoctor] = useState({});
   const [savingMappings, setSavingMappings] = useState(false);
   const [savingRecap, setSavingRecap] = useState(false);
 
@@ -150,20 +134,18 @@ export default function App() {
     return mm && yy ? `${mm}.${yy}` : `${mm}${yy}`;
   }, [periodMonth, periodYear]);
 
-  const computedNio = useMemo(
+  const nioPatternPreview = useMemo(
     () =>
       buildNioString({
         hospitalCode: nioHospitalCode,
-        doctorSeqCode,
+        doctorSeqCode: '[Urut Dr]',
         teamCode,
         staticCode: nioStaticCode,
         periodMonth,
         periodYear,
       }),
-    [nioHospitalCode, doctorSeqCode, teamCode, nioStaticCode, periodMonth, periodYear]
+    [nioHospitalCode, teamCode, nioStaticCode, periodMonth, periodYear]
   );
-
-  const nio = manualNioOverride !== '' ? manualNioOverride : computedNio;
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type, id: Date.now() });
@@ -188,17 +170,21 @@ export default function App() {
       setHospitalDoctors(data.hospitalDoctors || []);
       setRecaps(data.recaps || []);
 
-      if (!selectedHospitalId && data.hospitals.length > 0) {
+      if (data.hospitals.length > 0) {
         const routeRs = readRouteFromUrl().rs;
-        const m2 =
-          (routeRs && data.hospitals.find((h) => h.code === routeRs)) ||
-          data.hospitals.find((h) => h.code === 'RS_MELINDA_2') ||
-          data.hospitals[0];
-        setSelectedHospitalId(m2.id);
-        setReportTitle(m2.report_title);
-        setNioHospitalCode(m2.nio_hospital_code || '003R');
-        setTeamCode(m2.default_team_code || 'BF1');
-        setDiscountPct(Number(m2.default_user_discount_pct ?? 10));
+        const routeHosp = routeRs ? data.hospitals.find((h) => h.code === routeRs) : null;
+        if (!selectedHospitalId && routeHosp) {
+          setSelectedHospitalId(routeHosp.id);
+          setAdminHospitalId(routeHosp.id);
+          setReportTitle(routeHosp.report_title);
+          setNioHospitalCode(routeHosp.nio_hospital_code || '003R');
+          setTeamCode(routeHosp.default_team_code || 'BF1');
+          setDiscountPct(Number(routeHosp.default_user_discount_pct ?? 10));
+        } else if (!adminHospitalId) {
+          const defaultAdminHosp =
+            data.hospitals.find((h) => h.code === 'RS_MELINDA_2') || data.hospitals[0];
+          if (defaultAdminHosp) setAdminHospitalId(defaultAdminHosp.id);
+        }
       }
     } finally {
       setLoading(false);
@@ -221,7 +207,7 @@ export default function App() {
   }, []);
 
   const selectedHospital = useMemo(
-    () => hospitals.find((h) => h.id === selectedHospitalId) || hospitals[0] || null,
+    () => hospitals.find((h) => h.id === selectedHospitalId) || null,
     [hospitals, selectedHospitalId]
   );
 
@@ -237,6 +223,7 @@ export default function App() {
   };
 
   const doctorsInSelectedHospital = useMemo(() => {
+    if (!selectedHospitalId) return [];
     const docById = new Map(doctors.map((d) => [d.id, d]));
     const hospCountByDoc = new Map();
     for (const hd of hospitalDoctors) {
@@ -255,12 +242,18 @@ export default function App() {
   }, [doctors, hospitalDoctors, selectedHospitalId]);
 
   const handleSelectHospital = (hospitalId) => {
-    setSelectedHospitalId(hospitalId);
-    setSelectedDoctorId('');
-    setSelectedDoctorFilter('');
-    setManualNioOverride('');
-    setPdfDraftPage(null);
-    const hosp = hospitals.find((h) => h.id === hospitalId);
+    const nextId = hospitalId || '';
+    const changed = nextId !== selectedHospitalId;
+    setSelectedHospitalId(nextId);
+    if (nextId) setAdminHospitalId(nextId);
+    if (changed) {
+      setRawRows([]);
+      setRecapOverridesByDoctor({});
+      setPdfDraftPagesByDoctor({});
+      setActiveDiscountDoctorKey('');
+      setActiveRecapId(null);
+    }
+    const hosp = hospitals.find((h) => h.id === nextId);
     if (hosp) {
       setReportTitle(hosp.report_title);
       setNioHospitalCode(hosp.nio_hospital_code || '003R');
@@ -268,22 +261,13 @@ export default function App() {
       setDiscountPct(Number(hosp.default_user_discount_pct ?? 10));
       setFooterLeft(hosp.footer_left_code || '');
       setFooterRight(hosp.footer_right_code || '');
-    }
-  };
-
-  const handleSelectMappedDoctor = (doctorId) => {
-    setSelectedDoctorId(doctorId);
-    setManualNioOverride('');
-    setPdfDraftPage(null);
-    if (!doctorId) {
-      setSelectedDoctorFilter('');
-      return;
-    }
-    const link = doctorsInSelectedHospital.find((hd) => hd.doctor_id === doctorId);
-    if (link) {
-      setDoctorName(link.hospital_doctor_name);
-      setSelectedDoctorFilter(link.hospital_doctor_name);
-      setDoctorSeqCode(link.doctor_seq_code || '001');
+    } else {
+      setReportTitle('MONITOR SALES APOTEK');
+      setNioHospitalCode('');
+      setTeamCode('BF1');
+      setDiscountPct(10);
+      setFooterLeft('');
+      setFooterRight('');
     }
   };
 
@@ -296,8 +280,7 @@ export default function App() {
         products,
         doctors,
         hospitalDoctors,
-        selectedDoctor: selectedDoctorFilter,
-        selectedDoctorId,
+        selectedDoctor: '',
         includeMi: filterOptions.includeMi,
         includeJkn: filterOptions.includeJkn,
         includeRacikan: filterOptions.includeRacikan,
@@ -309,63 +292,9 @@ export default function App() {
       products,
       doctors,
       hospitalDoctors,
-      selectedDoctorFilter,
-      selectedDoctorId,
       filterOptions,
     ]
   );
-
-  const activeOverrideKey = useMemo(
-    () => normalizeDoctorKey(selectedDoctorFilter || doctorName) || '__DEFAULT__',
-    [selectedDoctorFilter, doctorName]
-  );
-
-  const recapOverrides = useMemo(
-    () => recapOverridesByDoctor[activeOverrideKey] || {},
-    [recapOverridesByDoctor, activeOverrideKey]
-  );
-
-  const baseRecapItems = useMemo(() => {
-    const prevDiscounts = {};
-    for (const [pid, ov] of Object.entries(recapOverrides)) {
-      if (ov.is_discounted !== undefined) prevDiscounts[pid] = ov.is_discounted;
-    }
-    return buildDoctorRecapItems({
-      resolvedRows,
-      hospitalId: selectedHospitalId,
-      discounts,
-      useShortPdfName,
-      previousDiscountSelections: prevDiscounts,
-      includeNegativeNet: filterOptions.includeNegativeNet,
-    });
-  }, [
-    resolvedRows,
-    selectedHospitalId,
-    discounts,
-    useShortPdfName,
-    recapOverrides,
-    filterOptions.includeNegativeNet,
-  ]);
-
-  const recapItems = useMemo(() => {
-    return baseRecapItems.map((it, idx) => {
-      const ov = recapOverrides[it.sanbe_product_id];
-      if (!ov) return { ...it, line_no: idx + 1 };
-      const hna = ov.hna !== undefined ? Number(ov.hna) : it.hna;
-      const unit = ov.unit !== undefined ? Number(ov.unit) : it.unit;
-      return {
-        ...it,
-        line_no: idx + 1,
-        item_label: ov.item_label !== undefined ? ov.item_label : it.item_label,
-        hna,
-        unit,
-        value: Math.round(unit * hna),
-        is_included: ov.is_included !== undefined ? ov.is_included : it.is_included,
-        is_discounted:
-          ov.is_discounted !== undefined ? ov.is_discounted : it.is_discounted,
-      };
-    });
-  }, [baseRecapItems, recapOverrides]);
 
   const hospitalSummary = useMemo(
     () =>
@@ -410,8 +339,8 @@ export default function App() {
     ]
   );
 
-  const handleRecapItemsChange = (nextItems) => {
-    const nextDocOverrides = { ...(recapOverridesByDoctor[activeOverrideKey] || {}) };
+  const handleDoctorItemsChange = (docKey, nextItems) => {
+    const nextDocOverrides = { ...(recapOverridesByDoctor[docKey] || {}) };
     for (const it of nextItems) {
       nextDocOverrides[it.sanbe_product_id] = {
         item_label: it.item_label,
@@ -423,115 +352,82 @@ export default function App() {
     }
     setRecapOverridesByDoctor((prev) => ({
       ...prev,
-      [activeOverrideKey]: nextDocOverrides,
+      [docKey]: nextDocOverrides,
     }));
-    setPdfDraftPage(null);
+    setPdfDraftPagesByDoctor((prev) => {
+      if (!prev[docKey]) return prev;
+      const copy = { ...prev };
+      delete copy[docKey];
+      return copy;
+    });
   };
 
-  const totals = useMemo(
-    () => calculateRecapTotals(recapItems, discountPct),
-    [recapItems, discountPct]
-  );
-
-  const generatedPage = useMemo(() => {
-    const visible = recapItems
-      .filter((it) => it.is_included !== false)
-      .map((it, idx) => ({ ...it, line_no: idx + 1 }));
-    const effectiveDoctor = doctorName || selectedDoctorFilter || 'Dokter';
-    return {
-      reportTitle,
-      nio,
-      periodLabel,
-      doctorName: effectiveDoctor,
-      showDoctorFooter,
-      doctorFooterText: effectiveDoctor,
-      items: visible,
-      totalValue: totals.totalValue,
-      totalBt: totals.totalBt,
-      footerLeft,
-      footerRight,
-    };
+  const doctorPages = useMemo(() => {
+    return (hospitalSummary?.doctorRecaps || []).map((d) => {
+      const basePage = {
+        key: d.key,
+        canonicalKey: d.canonicalKey || d.key,
+        reportTitle,
+        nio: d.nio,
+        periodLabel,
+        doctor_id: d.doctor_id,
+        doctorName: d.doctor_name,
+        doctor_seq_code: d.doctor_seq_code,
+        showDoctorFooter,
+        doctorFooterText: d.doctor_name,
+        items: d.items,
+        totalValue: d.totalValue,
+        totalBt: d.totalBt,
+        discountedBase: d.discountedBase,
+        footerLeft,
+        footerRight,
+        hasManualEdits: false,
+      };
+      const draft =
+        pdfDraftPagesByDoctor[d.key] ||
+        (d.canonicalKey ? pdfDraftPagesByDoctor[d.canonicalKey] : null);
+      return draft ? { ...draft, key: d.key, canonicalKey: d.canonicalKey || d.key, hasManualEdits: true } : basePage;
+    });
   }, [
-    recapItems,
+    hospitalSummary,
+    pdfDraftPagesByDoctor,
     reportTitle,
-    nio,
     periodLabel,
-    doctorName,
-    selectedDoctorFilter,
     showDoctorFooter,
-    totals,
     footerLeft,
     footerRight,
   ]);
 
-  const activePdfPage = pdfDraftPage || generatedPage;
+  const workspaceGrandTotals = useMemo(
+    () => ({
+      totalValue: doctorPages.reduce((s, p) => s + Number(p.totalValue || 0), 0),
+      totalBt: doctorPages.reduce((s, p) => s + Number(p.totalBt || 0), 0),
+    }),
+    [doctorPages]
+  );
 
   const handleRawRowsChange = (nextRows, detectedFormat) => {
     setRawRows(nextRows);
-    setPdfDraftPage(null);
+    setPdfDraftPagesByDoctor({});
     if (nextRows.length === 0) {
       setRecapOverridesByDoctor({});
+      setActiveDiscountDoctorKey('');
     } else if (detectedFormat && detectedFormat !== 'empty') {
       const uniqueDocs = new Set(
         nextRows.map((r) => normalizeDoctorKey(r.doctor_name)).filter(Boolean)
       );
-      if (uniqueDocs.size > 1) {
-        setPreviewMode('hospital');
-      }
       const formatLabel =
         detectedFormat === 'excel_template'
-          ? 'Template Input Excel'
+          ? 'File Input Excel'
           : detectedFormat === 'excel_import'
-          ? 'Import File Excel'
+          ? 'File Excel'
           : detectedFormat === 'melinda3_full'
-          ? 'Format Excel Melinda 3 (full baris)'
+          ? 'Format Excel RS Melinda 3'
           : detectedFormat === 'melinda12_full'
-          ? 'Format Excel Melinda 1/2 (full baris)'
+          ? 'Format Excel RS Melinda 1/2'
           : `Tabel ${detectedFormat.replace('_cols', ' kolom')}`;
       showToast(`Berhasil memuat ${nextRows.length} baris (${formatLabel}${uniqueDocs.size > 1 ? ` · ${uniqueDocs.size} dokter` : ''}).`);
     }
-  };
-
-  const handleLoadSamplePdf = () => {
-    const m2 = hospitals.find((h) => h.code === 'RS_MELINDA_2') || hospitals[0];
-    if (m2) {
-      setSelectedHospitalId(m2.id);
-      setReportTitle(m2.report_title);
-      setNioHospitalCode(m2.nio_hospital_code || '003R');
-      setTeamCode(m2.default_team_code || 'BF1');
-    }
-    const sindyLink = hospitalDoctors.find(
-      (hd) =>
-        hd.hospital_id === m2?.id &&
-        normalizeDoctorKey(hd.hospital_doctor_name) === 'SINDY ATMADJA'
-    );
-    setActiveRecapId(null);
-    setPeriodMonth('10');
-    setPeriodYear('26');
-    setDoctorSeqCode(sindyLink?.doctor_seq_code || '031');
-    setNioStaticCode('A/10');
-    setManualNioOverride('');
-    setSelectedDoctorId(sindyLink?.doctor_id || '');
-    setDoctorName(sindyLink?.hospital_doctor_name || 'Sindy Atmadja., dr. M.Ked(Ped), Sp.A');
-    setSelectedDoctorFilter('');
-    setDiscountPct(10);
-    setShowDoctorFooter(true);
-    setPreviewMode('single');
-    setPdfDraftPage(null);
-    setRawRows(SAMPLE_PDF_10_26_ROWS);
-    setRecapOverridesByDoctor({
-      'SINDY ATMADJA': {
-        18: { is_discounted: true },
-        65: { is_discounted: true },
-        189: { is_discounted: true },
-        248: { is_discounted: true },
-        287: { is_discounted: true },
-        289: { is_discounted: true },
-        260: { is_discounted: true },
-        308: { is_discounted: true },
-      },
-    });
-    showToast('Contoh data 003R 031/BF1/A/10/10/26 dimuat — siap cek Step 2 & Preview PDF!');
   };
 
   const handleSaveDoctor = async (doc) => {
@@ -545,7 +441,7 @@ export default function App() {
       }
       return [...prev, saved];
     });
-    showToast(`Master dokter "${saved.full_name}" disimpan.`);
+    showToast(`Data dokter "${saved.full_name}" disimpan.`);
     return saved;
   };
 
@@ -553,7 +449,7 @@ export default function App() {
     await deleteDoctor(id);
     setDoctors((prev) => prev.filter((d) => d.id !== id));
     setHospitalDoctors((prev) => prev.filter((hd) => hd.doctor_id !== id));
-    showToast('Dokter dihapus dari master.');
+    showToast('Data dokter dihapus.');
   };
 
   const handleSaveHospitalDoctor = async (link) => {
@@ -569,10 +465,10 @@ export default function App() {
       }
       return [...prev, saved];
     });
-    if (saved.hospital_id === selectedHospitalId && saved.doctor_id === selectedDoctorId) {
-      setDoctorSeqCode(saved.doctor_seq_code || '001');
+    if (saved.hospital_id === selectedHospitalId) {
+      setPdfDraftPagesByDoctor((prev) => ({ ...prev }));
     }
-    showToast(`Mapping dokter di RS disimpan.`);
+    showToast('Data praktik dokter di RS disimpan.');
     return saved;
   };
 
@@ -607,6 +503,31 @@ export default function App() {
     showToast(`${count} dokter berhasil didaftarkan ke ${selectedHospital.name}.`);
   };
 
+  const handleQuickAddDoctorToHospital = async ({ full_name, specialty, doctor_seq_code }) => {
+    if (!selectedHospital) return null;
+    const cleanName = String(full_name || '').trim();
+    if (!cleanName) return null;
+    const normKey = normalizeDoctorKey(cleanName);
+    let doc = doctors.find((d) => normKey && d.normalized_key === normKey);
+    if (!doc) {
+      doc = await handleSaveDoctor({
+        full_name: cleanName,
+        specialty: String(specialty || '').trim(),
+        normalized_key: normKey,
+      });
+    }
+    const seqNum = doctorsInSelectedHospital.length + 1;
+    const seqStr = String(doctor_seq_code || seqNum).padStart(3, '0');
+    const savedLink = await handleSaveHospitalDoctor({
+      hospital_id: selectedHospital.id,
+      doctor_id: doc.id,
+      hospital_doctor_name: cleanName,
+      doctor_seq_code: seqStr,
+      nio_template: `${nioHospitalCode || selectedHospital.nio_hospital_code || '003R'} ${seqStr}/${teamCode || 'BF1'}/${nioStaticCode || 'A/10'}`,
+    });
+    return { doctor: doc, hospitalDoctor: savedLink };
+  };
+
   const handleSaveMappingsBulk = async (items) => {
     setSavingMappings(true);
     try {
@@ -624,9 +545,9 @@ export default function App() {
         }
         return next;
       });
-      showToast(`${savedList.length} mapping obat RS berhasil disimpan.`);
+      showToast(`${savedList.length} penyesuaian nama obat RS berhasil disimpan.`);
     } catch (err) {
-      showToast(`Gagal menyimpan mapping: ${err.message}`, 'error');
+      showToast(`Gagal menyimpan penyesuaian obat: ${err.message}`, 'error');
     } finally {
       setSavingMappings(false);
     }
@@ -648,16 +569,16 @@ export default function App() {
         }
         return [...prev, saved];
       });
-      showToast(`Mapping "${saved.hospital_item_name}" disimpan.`);
+      showToast(`Penyesuaian obat "${saved.hospital_item_name}" disimpan.`);
     } catch (err) {
-      showToast(`Gagal menyimpan mapping: ${err.message}`, 'error');
+      showToast(`Gagal menyimpan penyesuaian obat: ${err.message}`, 'error');
     }
   };
 
   const handleDeleteMapping = async (id) => {
     await deleteMapping(id);
     setMappings((prev) => prev.filter((m) => m.id !== id));
-    showToast('Mapping dihapus.');
+    showToast('Penyesuaian obat dihapus.');
   };
 
   const handleSaveProduct = async (prod) => {
@@ -671,7 +592,7 @@ export default function App() {
       }
       return [...prev, saved].sort((a, b) => a.no_urut - b.no_urut);
     });
-    showToast(`Master obat "${saved.nama_obat}" disimpan.`);
+    showToast(`Data obat "${saved.nama_obat}" disimpan.`);
   };
 
   const handleSaveHospital = async (hosp) => {
@@ -715,42 +636,61 @@ export default function App() {
     showToast('Aturan diskon dihapus.');
   };
 
-  const handleSaveRecapFromActivePage = async (pageToSave) => {
-    const targetPage = pageToSave || activePdfPage;
-    if (!targetPage?.items?.length) return;
+  const handleSavePagesToHistory = async (pagesToSave) => {
+    const list = pagesToSave && pagesToSave.length > 0 ? pagesToSave : doctorPages;
+    if (list.length === 0) return;
     setSavingRecap(true);
     try {
-      const saved = await saveSalesRecap(
-        {
-          id: activeRecapId,
-          hospital_id: selectedHospitalId,
-          doctor_id: selectedDoctorId || null,
-          doctor_name: targetPage.doctorName || doctorName || 'Dokter',
-          period_label: targetPage.periodLabel || periodLabel,
-          nio: targetPage.nio || nio,
-          discount_pct: discountPct,
-          total_value: targetPage.totalValue,
-          total_discounted_base: totals.discountedBase,
-          total_bt: targetPage.totalBt,
-          footer_left: targetPage.footerLeft || '',
-          footer_right: targetPage.footerRight || '',
-          show_doctor_footer: targetPage.showDoctorFooter !== false,
-          doctor_footer_text: targetPage.doctorFooterText || targetPage.doctorName || '',
-          raw_paste_rows: rawRows,
-        },
-        targetPage.items
-      );
-      setActiveRecapId(saved.id);
+      const savedList = [];
+      for (const page of list) {
+        const pageDocKey = normalizeDoctorKey(page.doctorName);
+        const docRows = rawRows.filter(
+          (r) =>
+            !r.doctor_name ||
+            normalizeDoctorKey(r.doctor_name) === pageDocKey ||
+            r.doctor_name === page.doctorName
+        );
+        const saved = await saveSalesRecap(
+          {
+            id: list.length === 1 ? activeRecapId : undefined,
+            hospital_id: selectedHospitalId,
+            doctor_id: page.doctor_id || null,
+            doctor_name: page.doctorName || 'Dokter',
+            period_label: page.periodLabel || periodLabel,
+            nio: page.nio || '',
+            discount_pct: discountPct,
+            total_value: page.totalValue,
+            total_discounted_base: page.discountedBase ?? page.totalValue,
+            total_bt: page.totalBt,
+            footer_left: page.footerLeft || '',
+            footer_right: page.footerRight || '',
+            show_doctor_footer: page.showDoctorFooter !== false,
+            doctor_footer_text: page.doctorFooterText || page.doctorName || '',
+            raw_paste_rows: docRows,
+          },
+          page.items || []
+        );
+        savedList.push(saved);
+      }
+
+      if (list.length === 1 && savedList[0]) {
+        setActiveRecapId(savedList[0].id);
+      }
+
       setRecaps((prev) => {
-        const idx = prev.findIndex((r) => r.id === saved.id);
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = saved;
-          return copy;
+        const next = [...prev];
+        for (const saved of savedList) {
+          const idx = next.findIndex((r) => r.id === saved.id);
+          if (idx >= 0) next[idx] = saved;
+          else next.unshift(saved);
         }
-        return [saved, ...prev];
+        return next;
       });
-      showToast('Rekap & hasil edit PDF berhasil disimpan ke riwayat!');
+      showToast(
+        savedList.length === 1
+          ? `Rekap "${savedList[0].doctor_name}" berhasil disimpan ke riwayat!`
+          : `Berhasil menyimpan ${savedList.length} rekap dokter ke riwayat!`
+      );
     } catch (err) {
       showToast(`Gagal menyimpan rekap: ${err.message}`, 'error');
     } finally {
@@ -758,59 +698,12 @@ export default function App() {
     }
   };
 
-  const handleSaveAllHospitalRecaps = async () => {
-    const list = hospitalSummary?.doctorRecaps || [];
-    if (list.length === 0) return;
-    setSavingRecap(true);
-    try {
-      const savedList = [];
-      for (const d of list) {
-        const docRows = rawRows.filter(
-          (r) =>
-            !r.doctor_name ||
-            normalizeDoctorKey(r.doctor_name) === normalizeDoctorKey(d.doctor_name) ||
-            r.doctor_name === d.doctor_name
-        );
-        const saved = await saveSalesRecap(
-          {
-            hospital_id: selectedHospitalId,
-            doctor_id: d.doctor_id || null,
-            doctor_name: d.doctor_name,
-            period_label: periodLabel,
-            nio: d.nio || nio,
-            discount_pct: discountPct,
-            total_value: d.totalValue,
-            total_discounted_base: d.discountedBase,
-            total_bt: d.totalBt,
-            footer_left: footerLeft,
-            footer_right: footerRight,
-            show_doctor_footer: showDoctorFooter,
-            doctor_footer_text: d.doctor_name,
-            raw_paste_rows: docRows,
-          },
-          d.items
-        );
-        savedList.push(saved);
-      }
-      setRecaps((prev) => [...savedList, ...prev]);
-      showToast(`Berhasil menyimpan ${savedList.length} rekap dokter untuk ${selectedHospital?.name}!`);
-    } catch (err) {
-      showToast(`Gagal menyimpan batch rekap: ${err.message}`, 'error');
-    } finally {
-      setSavingRecap(false);
-    }
-  };
-
   const handleLoadSavedRecap = (recap) => {
-    setActiveRecapId(recap.id);
     handleSelectHospital(recap.hospital_id);
-    setSelectedDoctorId(recap.doctor_id || '');
-    setDoctorName(recap.doctor_name || '');
-    setSelectedDoctorFilter('');
+    setActiveRecapId(recap.id);
     const { month, year } = parsePeriodMonthYear(recap.period_label);
     if (month) setPeriodMonth(month);
     if (year) setPeriodYear(year);
-    setManualNioOverride(recap.nio || '');
     setDiscountPct(Number(recap.discount_pct ?? 10));
     setFooterLeft(recap.footer_left || '');
     setFooterRight(recap.footer_right || '');
@@ -844,11 +737,37 @@ export default function App() {
       }
     }
     const docOverrideKey = normalizeDoctorKey(recap.doctor_name) || '__DEFAULT__';
+    setActiveDiscountDoctorKey(docOverrideKey);
     setRecapOverridesByDoctor({ [docOverrideKey]: overrides });
-    setPdfDraftPage(null);
-    setMainTab('workspace');
-    setPreviewMode('single');
-    setWorkStep('preview');
+
+    const targetDraftKey = recap.doctor_id || docOverrideKey;
+    const loadedPage = {
+      key: targetDraftKey,
+      canonicalKey: docOverrideKey,
+      reportTitle: hospitals.find((h) => h.id === recap.hospital_id)?.report_title || 'MONITOR SALES APOTEK',
+      nio: recap.nio || '',
+      periodLabel: recap.period_label || periodLabel,
+      doctor_id: recap.doctor_id || null,
+      doctorName: recap.doctor_name || 'Dokter',
+      showDoctorFooter: recap.show_doctor_footer !== false,
+      doctorFooterText: recap.doctor_footer_text || recap.doctor_name || '',
+      items: (recap.items || []).map((it, idx) => ({
+        line_no: it.line_no ?? idx + 1,
+        sanbe_product_id: it.sanbe_product_id,
+        item_label: it.item_label,
+        hna: Number(it.hna || 0),
+        unit: Number(it.unit || 0),
+        value: Number(it.value || 0),
+        is_discounted: Boolean(it.is_discounted),
+      })),
+      totalValue: Number(recap.total_value || 0),
+      totalBt: Number(recap.total_bt || 0),
+      discountedBase: Number(recap.total_discounted_base || 0),
+      footerLeft: recap.footer_left || '',
+      footerRight: recap.footer_right || '',
+    };
+    setPdfDraftPagesByDoctor({ [targetDraftKey]: loadedPage, [docOverrideKey]: loadedPage });
+    navigateRoute('workspace', 'preview');
     showToast(`Rekap "${recap.doctor_name} (${recap.period_label})" dimuat.`);
   };
 
@@ -872,19 +791,19 @@ export default function App() {
                 SANBE Monitor Sales &amp; Rekap BT
               </h1>
               <p className="text-[11px] text-slate-500">
-                NIO Otomatis · Mapping RS–Dokter · Handsontable · Editable PDF &amp; Excel
+                Rekap Penjualan Obat Per Dokter &amp; Rumah Sakit · PDF &amp; Excel Otomatis
               </p>
             </div>
           </div>
 
           <nav className="flex flex-wrap items-center gap-1.5">
             {[
-              { id: 'workspace', label: 'Rekap & Generate PDF', icon: ClipboardList },
+              { id: 'workspace', label: 'Buat Rekap & PDF', icon: ClipboardList },
               { id: 'history', label: `Riwayat Rekap (${recaps.length})`, icon: History },
-              { id: 'doctors', label: 'Mapping Dokter & RS', icon: Stethoscope },
-              { id: 'mapping', label: 'Mapping Obat RS', icon: GitMerge },
-              { id: 'products', label: 'Master Obat SANBE', icon: Pill },
-              { id: 'discounts', label: 'Master Diskon & RS', icon: Percent },
+              { id: 'doctors', label: 'Daftar Dokter & RS', icon: Stethoscope },
+              { id: 'mapping', label: 'Daftar Obat RS', icon: GitMerge },
+              { id: 'products', label: 'Daftar Harga SANBE', icon: Pill },
+              { id: 'discounts', label: 'Daftar Diskon & RS', icon: Percent },
             ].map((tab) => {
               const Icon = tab.icon;
               const active = mainTab === tab.id;
@@ -929,7 +848,7 @@ export default function App() {
               );
             })}
 
-            <button
+            {/* <button
               type="button"
               onClick={() => setGuideOpen(true)}
               className={`ml-1 inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold ${
@@ -942,9 +861,9 @@ export default function App() {
               {dbMode === 'supabase'
                 ? 'Supabase Terhubung'
                 : dbMode === 'supabase_unseeded'
-                ? 'Supabase (Belum Seed)'
-                : 'Mode Lokal · Setup Supabase'}
-            </button>
+                ? 'Supabase (Perlu Isi Data)'
+                : 'Mode Offline · Atur Koneksi'}
+            </button> */}
           </nav>
         </div>
       </header>
@@ -963,208 +882,183 @@ export default function App() {
       <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
         {loading ? (
           <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
-            Memuat master data SANBE, rumah sakit, dan dokter...
+            Memuat daftar obat SANBE, rumah sakit, dan dokter...
           </div>
         ) : mainTab === 'workspace' ? (
           <div className="space-y-5">
-            {/* Identitas Laporan & Otomatisasi Concat NIO */}
+            {/* Identitas Laporan Per Rumah Sakit (Default Kosong Saat Pertama Dibuka) */}
             <section className="no-print space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-                <div className="md:col-span-3">
+                <div className={selectedHospital ? 'md:col-span-5' : 'md:col-span-12'}>
                   <label className="block text-[11px] font-semibold uppercase text-slate-600">
-                    Rumah Sakit
+                    Rumah Sakit / Outlet yang Direkap
+                    {selectedHospital
+                      ? ` (${doctorsInSelectedHospital.length} dokter terdaftar)`
+                      : ''}
                   </label>
                   <SearchableSelect
                     className="mt-1"
                     value={selectedHospitalId}
                     onChange={(val) => handleSelectHospital(val)}
-                    placeholder="-- Pilih Rumah Sakit --"
+                    placeholder="-- Pilih Rumah Sakit Terlebih Dahulu --"
+                    emptyOptionLabel="-- Kosongkan Pilihan RS --"
                     searchPlaceholder="Cari rumah sakit..."
                     pageSize={10}
+                    allowClear={true}
                     options={hospitals.map((h) => ({
                       value: h.id,
                       label: `${h.is_priority ? '★ ' : ''}${h.name}`,
-                      sublabel: `${h.nio_hospital_code || '003R'} · Default BT ${h.default_user_discount_pct}%`,
+                      sublabel: `${h.nio_hospital_code || '003R'} · Standar BT ${h.default_user_discount_pct}%`,
                     }))}
                   />
                 </div>
 
-                <div className="md:col-span-4">
-                  <label className="block text-[11px] font-semibold uppercase text-slate-600">
-                    Dokter Praktik di RS Ini ({doctorsInSelectedHospital.length})
-                  </label>
-                  <SearchableSelect
-                    className="mt-1"
-                    value={selectedDoctorId}
-                    onChange={(val) => handleSelectMappedDoctor(val)}
-                    placeholder="-- Pilih / Input Manual di Bawah --"
-                    emptyOptionLabel="-- Input Manual di Bawah --"
-                    searchPlaceholder="Cari nama dokter atau kode urut..."
-                    pageSize={15}
-                    allowClear={true}
-                    options={doctorsInSelectedHospital.map((hd) => ({
-                      value: hd.doctor_id,
-                      label: hd.hospital_doctor_name,
-                      sublabel: hd.doctor?.specialty || '',
-                      badge: `${hd.doctor_seq_code || '001'}${hd.practiceCount > 1 ? ` · ${hd.practiceCount} RS` : ''}`,
-                    }))}
-                  />
-                  <input
-                    type="text"
-                    value={doctorName}
-                    onChange={(e) => {
-                      setDoctorName(e.target.value);
-                      setSelectedDoctorId('');
-                      setPdfDraftPage(null);
-                    }}
-                    placeholder="Atau ketik nama dokter..."
-                    className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
-                  />
-                </div>
+                {selectedHospital && (
+                  <>
+                    <div className="md:col-span-5">
+                      <label className="block text-[11px] font-semibold uppercase text-slate-600">
+                        Judul Header PDF
+                      </label>
+                      <input
+                        type="text"
+                        value={reportTitle}
+                        onChange={(e) => {
+                          setReportTitle(e.target.value);
+                          setPdfDraftPagesByDoctor({});
+                        }}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
 
-                <div className="md:col-span-5">
-                  <label className="block text-[11px] font-semibold uppercase text-slate-600">
-                    Judul Header PDF
-                  </label>
-                  <input
-                    type="text"
-                    value={reportTitle}
-                    onChange={(e) => {
-                      setReportTitle(e.target.value);
-                      setPdfDraftPage(null);
-                    }}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-[11px] font-semibold uppercase text-slate-600">
+                        Diskon BT Standar (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.25"
+                        min="0"
+                        max="100"
+                        value={discountPct}
+                        onChange={(e) => {
+                          setDiscountPct(Number(e.target.value));
+                          setPdfDraftPagesByDoctor({});
+                        }}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs font-bold text-emerald-700 focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
 
-              {/* Baris Generator Otomatis NIO + Header Periode UNIT/VALUE */}
-              <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-slate-200 bg-slate-50/80 p-3 md:grid-cols-12">
-                <div className="md:col-span-2">
-                  <label className="block text-[10px] font-bold uppercase text-slate-500">
-                    Kode RS
-                  </label>
-                  <input
-                    type="text"
-                    value={nioHospitalCode}
-                    onChange={(e) => {
-                      setNioHospitalCode(e.target.value.toUpperCase());
-                      setManualNioOverride('');
-                      setPdfDraftPage(null);
-                    }}
-                    placeholder="003R"
-                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
-                  />
+              {/* Baris Parameter Otomatis NIO Per Dokter + Header Periode UNIT/VALUE */}
+              {selectedHospital && (
+                <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-slate-200 bg-slate-50/80 p-3 md:grid-cols-12">
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      Kode RS
+                    </label>
+                    <input
+                      type="text"
+                      value={nioHospitalCode}
+                      onChange={(e) => {
+                        setNioHospitalCode(e.target.value.toUpperCase());
+                        setPdfDraftPagesByDoctor({});
+                      }}
+                      placeholder="003R"
+                      className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      Kode Tim
+                    </label>
+                    <input
+                      type="text"
+                      value={teamCode}
+                      onChange={(e) => {
+                        setTeamCode(e.target.value.toUpperCase());
+                        setPdfDraftPagesByDoctor({});
+                      }}
+                      placeholder="BF1"
+                      className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      Statis
+                    </label>
+                    <input
+                      type="text"
+                      value={nioStaticCode}
+                      onChange={(e) => {
+                        setNioStaticCode(e.target.value.toUpperCase());
+                        setPdfDraftPagesByDoctor({});
+                      }}
+                      placeholder="A/10"
+                      className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs font-semibold text-slate-700"
+                    />
+                  </div>
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      Bulan
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={2}
+                      value={periodMonth}
+                      onChange={(e) => {
+                        setPeriodMonth(e.target.value);
+                        setPdfDraftPagesByDoctor({});
+                      }}
+                      placeholder="10"
+                      className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      Tahun
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={2}
+                      value={periodYear}
+                      onChange={(e) => {
+                        setPeriodYear(e.target.value);
+                        setPdfDraftPagesByDoctor({});
+                      }}
+                      placeholder="26"
+                      className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                  <div className="col-span-2 md:col-span-5">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      Format NIO Otomatis per Dokter (Periode: {periodLabel})
+                    </label>
+                    <div className="mt-1 flex items-center justify-between rounded border border-blue-200 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-blue-800">
+                      <span>{nioPatternPreview}</span>
+                      <span className="font-sans text-[10px] font-normal text-slate-400">
+                        Urut Dr otomatis per dokter
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-bold uppercase text-slate-500">
-                    Urut Dr
-                  </label>
-                  <input
-                    type="text"
-                    value={doctorSeqCode}
-                    onChange={(e) => {
-                      setDoctorSeqCode(e.target.value.toUpperCase());
-                      setManualNioOverride('');
-                      setPdfDraftPage(null);
-                    }}
-                    placeholder="031"
-                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs font-bold text-blue-700"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-[10px] font-bold uppercase text-slate-500">
-                    Kode Tim
-                  </label>
-                  <input
-                    type="text"
-                    value={teamCode}
-                    onChange={(e) => {
-                      setTeamCode(e.target.value.toUpperCase());
-                      setManualNioOverride('');
-                      setPdfDraftPage(null);
-                    }}
-                    placeholder="BF1"
-                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-bold uppercase text-slate-500">
-                    Statis
-                  </label>
-                  <input
-                    type="text"
-                    value={nioStaticCode}
-                    onChange={(e) => {
-                      setNioStaticCode(e.target.value.toUpperCase());
-                      setManualNioOverride('');
-                      setPdfDraftPage(null);
-                    }}
-                    placeholder="A/10"
-                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs font-semibold text-slate-700"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-bold uppercase text-slate-500">
-                    Bulan
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={2}
-                    value={periodMonth}
-                    onChange={(e) => {
-                      setPeriodMonth(e.target.value);
-                      setManualNioOverride('');
-                      setPdfDraftPage(null);
-                    }}
-                    placeholder="10"
-                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs font-bold text-slate-900"
-                  />
-                </div>
-                <div className="md:col-span-1">
-                  <label className="block text-[10px] font-bold uppercase text-slate-500">
-                    Tahun
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={2}
-                    value={periodYear}
-                    onChange={(e) => {
-                      setPeriodYear(e.target.value);
-                      setManualNioOverride('');
-                      setPdfDraftPage(null);
-                    }}
-                    placeholder="26"
-                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs font-bold text-slate-900"
-                  />
-                </div>
-                <div className="col-span-2 md:col-span-4">
-                  <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500">
-                    <span>NIO Otomatis (Header: {periodLabel})</span>
-                    {manualNioOverride !== '' && (
-                      <button
-                        type="button"
-                        onClick={() => setManualNioOverride('')}
-                        className="text-blue-600 hover:underline"
-                      >
-                        Reset Auto
-                      </button>
-                    )}
-                  </label>
-                  <input
-                    type="text"
-                    value={nio}
-                    onChange={(e) => {
-                      setManualNioOverride(e.target.value);
-                      setPdfDraftPage(null);
-                    }}
-                    className="mt-1 w-full rounded border border-blue-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-              </div>
+              )}
             </section>
 
-            {/* Step Tabs */}
+            {!selectedHospital ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-12 text-center shadow-sm">
+                <Building2 className="mx-auto h-10 w-10 text-blue-500" />
+                <h2 className="mt-3 text-base font-bold text-slate-900">
+                  Pilih Rumah Sakit yang Akan Direkap
+                </h2>
+                <p className="mx-auto mt-1 max-w-lg text-xs text-slate-500">
+                  Pilih rumah sakit pada kolom di atas terlebih dahulu. Setelah dipilih, daftar dokter yang praktik di rumah sakit tersebut akan muncul beserta tabel input masing-masing dokter.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Step Tabs */}
             <div className="no-print flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
                 <a
@@ -1182,7 +1076,7 @@ export default function App() {
                   }`}
                 >
                   <ClipboardList className="h-4 w-4" />
-                  1. Paste / Import Excel (Handsontable)
+                  1. Input Data Penjualan
                 </a>
                 <a
                   href={buildRouteHref('workspace', 'discount', selectedHospital?.code || '')}
@@ -1199,7 +1093,7 @@ export default function App() {
                   }`}
                 >
                   <Calculator className="h-4 w-4" />
-                  2. Rekap &amp; Pilih Diskon BT ({recapItems.length} item)
+                  2. Rekap &amp; Pilih Diskon BT ({doctorPages.length} dokter)
                 </a>
                 <a
                   href={buildRouteHref('workspace', 'preview', selectedHospital?.code || '')}
@@ -1216,22 +1110,22 @@ export default function App() {
                   }`}
                 >
                   <Eye className="h-4 w-4" />
-                  3. Web Preview (Editable), PDF &amp; Excel
+                  3. Pratinjau, Edit &amp; Cetak PDF / Excel
                 </a>
               </div>
 
               <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs shadow-sm">
                 <div>
-                  <span className="text-slate-500">TOTAL: </span>
+                  <span className="text-slate-500">TOTAL RS ({doctorPages.length} dr): </span>
                   <span className="font-mono font-bold text-slate-900">
-                    {formatIdNumber(activePdfPage.totalValue)}
+                    {formatIdNumber(workspaceGrandTotals.totalValue)}
                   </span>
                 </div>
                 <div className="h-4 w-px bg-slate-200" />
                 <div>
                   <span className="text-slate-500">TOTAL BT ({discountPct}%): </span>
                   <span className="font-mono font-bold text-emerald-700">
-                    {formatIdNumber(activePdfPage.totalBt)}
+                    {formatIdNumber(workspaceGrandTotals.totalBt)}
                   </span>
                 </div>
               </div>
@@ -1245,32 +1139,18 @@ export default function App() {
                 products={products}
                 hospital={selectedHospital}
                 periodLabel={periodLabel}
+                nioParams={{
+                  hospitalCode: nioHospitalCode,
+                  teamCode,
+                  staticCode: nioStaticCode,
+                  periodMonth,
+                  periodYear,
+                }}
                 doctors={doctors}
                 hospitalDoctors={hospitalDoctors}
-                selectedDoctor={selectedDoctorFilter}
-                onSelectedDoctorChange={(doc) => {
-                  setSelectedDoctorFilter(doc);
-                  setPdfDraftPage(null);
-                  if (doc) {
-                    setDoctorName(doc);
-                    const matchedLink = doctorsInSelectedHospital.find(
-                      (hd) =>
-                        normalizeDoctorKey(hd.hospital_doctor_name) === normalizeDoctorKey(doc) ||
-                        (hd.normalized_aliases || []).includes(doc.toUpperCase())
-                    );
-                    if (matchedLink) {
-                      setSelectedDoctorId(matchedLink.doctor_id);
-                      setDoctorSeqCode(matchedLink.doctor_seq_code || '001');
-                    } else {
-                      setSelectedDoctorId('');
-                    }
-                  } else {
-                    setSelectedDoctorId('');
-                  }
-                }}
                 onSaveMappings={handleSaveMappingsBulk}
                 onRegisterDoctorsToHospital={handleRegisterDoctorsToHospital}
-                onLoadSamplePdf={handleLoadSamplePdf}
+                onQuickAddDoctorToHospital={handleQuickAddDoctorToHospital}
                 onNotify={showToast}
                 savingMappings={savingMappings}
               />
@@ -1278,77 +1158,79 @@ export default function App() {
 
             {workStep === 'discount' && (
               <DiscountRecapPanel
-                recapItems={recapItems}
-                onRecapItemsChange={handleRecapItemsChange}
                 hospitalSummary={hospitalSummary}
+                activeDoctorKey={activeDiscountDoctorKey}
+                onSelectDoctorKey={setActiveDiscountDoctorKey}
+                onDoctorItemsChange={handleDoctorItemsChange}
                 discountPct={discountPct}
                 onDiscountPctChange={(val) => {
                   setDiscountPct(val);
-                  setPdfDraftPage(null);
+                  setPdfDraftPagesByDoctor({});
                 }}
                 useShortPdfName={useShortPdfName}
                 onToggleShortPdfName={(val) => {
                   setUseShortPdfName(val);
-                  setPdfDraftPage(null);
+                  setPdfDraftPagesByDoctor({});
                 }}
                 hospital={selectedHospital}
-                doctorName={doctorName || selectedDoctorFilter || 'Dokter'}
                 periodLabel={periodLabel}
                 footerLeft={footerLeft}
                 footerRight={footerRight}
                 onFooterLeftChange={(val) => {
                   setFooterLeft(val);
-                  setPdfDraftPage(null);
+                  setPdfDraftPagesByDoctor({});
                 }}
                 onFooterRightChange={(val) => {
                   setFooterRight(val);
-                  setPdfDraftPage(null);
+                  setPdfDraftPagesByDoctor({});
                 }}
-                onSelectDoctorForDetail={(d) => {
-                  setSelectedDoctorId(d.doctor_id || '');
-                  setDoctorName(d.doctor_name);
-                  setSelectedDoctorFilter(d.doctor_name);
-                  if (d.doctor_seq_code) setDoctorSeqCode(d.doctor_seq_code);
-                  setManualNioOverride('');
-                  setPdfDraftPage(null);
-                }}
-                onSaveRecap={() => handleSaveRecapFromActivePage(generatedPage)}
-                onSaveAllHospitalRecaps={handleSaveAllHospitalRecaps}
+                onSaveAllHospitalRecaps={() => handleSavePagesToHistory(doctorPages)}
                 savingRecap={savingRecap}
-                onGoToPreview={(mode) => {
-                  setPreviewMode(mode || 'single');
-                  setWorkStep('preview');
-                }}
+                onGoToPreview={() => navigateRoute('workspace', 'preview')}
               />
             )}
 
             {workStep === 'preview' && (
               <ReportPreviewPanel
-                previewMode={previewMode}
-                onPreviewModeChange={setPreviewMode}
-                currentPage={activePdfPage}
-                hasManualPdfEdits={Boolean(pdfDraftPage)}
-                onUpdatePdfPage={(nextPage) => setPdfDraftPage(nextPage)}
-                onResetPdfEdits={() => setPdfDraftPage(null)}
-                onSaveEditedPdfToHistory={() => handleSaveRecapFromActivePage(activePdfPage)}
-                onSaveAllHospitalRecaps={handleSaveAllHospitalRecaps}
-                savingRecap={savingRecap}
-                discountPct={discountPct}
+                doctorPages={doctorPages}
                 hospitalSummary={hospitalSummary}
                 hospital={selectedHospital}
                 periodLabel={periodLabel}
+                discountPct={discountPct}
                 showDoctorFooter={showDoctorFooter}
                 onToggleDoctorFooter={(val) => {
                   setShowDoctorFooter(val);
-                  setPdfDraftPage(null);
+                  setPdfDraftPagesByDoctor((prev) => {
+                    const next = {};
+                    for (const [k, v] of Object.entries(prev)) {
+                      next[k] = { ...v, showDoctorFooter: val };
+                    }
+                    return next;
+                  });
                 }}
-                footerLeft={footerLeft}
-                footerRight={footerRight}
+                onUpdateDoctorPage={(docKey, nextPage) => {
+                  setPdfDraftPagesByDoctor((prev) => ({
+                    ...prev,
+                    [docKey]: nextPage,
+                  }));
+                }}
+                onResetDoctorPage={(docKey) => {
+                  setPdfDraftPagesByDoctor((prev) => {
+                    const copy = { ...prev };
+                    delete copy[docKey];
+                    return copy;
+                  });
+                }}
+                onResetAllEdits={() => setPdfDraftPagesByDoctor({})}
+                onSavePagesToHistory={handleSavePagesToHistory}
+                savingRecap={savingRecap}
                 savedRecaps={recaps}
                 hospitals={hospitals}
                 onLoadSavedRecap={handleLoadSavedRecap}
                 onDeleteSavedRecap={handleDeleteSavedRecap}
               />
+            )}
+              </>
             )}
           </div>
         ) : mainTab === 'history' ? (
@@ -1361,8 +1243,8 @@ export default function App() {
         ) : mainTab === 'doctors' ? (
           <DoctorMappingManager
             hospitals={hospitals}
-            selectedHospitalId={selectedHospitalId}
-            onSelectHospitalId={handleSelectHospital}
+            selectedHospitalId={adminHospitalId || selectedHospitalId || hospitals[0]?.id || ''}
+            onSelectHospitalId={setAdminHospitalId}
             doctors={doctors}
             hospitalDoctors={hospitalDoctors}
             onSaveDoctor={handleSaveDoctor}
@@ -1373,8 +1255,8 @@ export default function App() {
         ) : mainTab === 'mapping' ? (
           <MappingManager
             hospitals={hospitals}
-            selectedHospitalId={selectedHospitalId}
-            onSelectHospitalId={handleSelectHospital}
+            selectedHospitalId={adminHospitalId || selectedHospitalId || hospitals[0]?.id || ''}
+            onSelectHospitalId={setAdminHospitalId}
             products={products}
             mappings={mappings}
             onSaveMapping={handleSaveSingleMapping}
@@ -1385,8 +1267,8 @@ export default function App() {
         ) : (
           <DiscountMasterManager
             hospitals={hospitals}
-            selectedHospitalId={selectedHospitalId}
-            onSelectHospitalId={handleSelectHospital}
+            selectedHospitalId={adminHospitalId || selectedHospitalId || hospitals[0]?.id || ''}
+            onSelectHospitalId={setAdminHospitalId}
             discounts={discounts}
             products={products}
             onSaveHospital={handleSaveHospital}

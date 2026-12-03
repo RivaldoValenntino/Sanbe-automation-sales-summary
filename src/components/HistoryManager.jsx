@@ -273,7 +273,7 @@ export default function HistoryManager({
           </div>
           <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3">
             <div className="text-[11px] font-semibold uppercase text-blue-700">
-              Dipilih Batch
+              Dipilih untuk Ekspor
             </div>
             <div className="mt-1 flex items-center gap-1.5 text-lg font-bold text-blue-800">
               <Layers className="h-4 w-4" />
@@ -390,7 +390,7 @@ export default function HistoryManager({
               <tr>
                 <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
                   {savedRecaps.length === 0
-                    ? 'Belum ada riwayat rekap tersimpan. Simpan rekap dari Step 2 atau Step 3.'
+                    ? 'Belum ada riwayat rekap tersimpan. Simpan rekap terlebih dahulu dari Langkah 2 atau Langkah 3.'
                     : 'Tidak ada riwayat rekap yang cocok dengan filter pencarian.'}
                 </td>
               </tr>
@@ -469,7 +469,7 @@ export default function HistoryManager({
                           className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
                         >
                           <FileSpreadsheet className="h-3 w-3" />
-                          XLS
+                          Excel
                         </button>
                         <button
                           type="button"

@@ -8,7 +8,6 @@ import {
   Trash2,
   FolderOpen,
   Building2,
-  User,
   Plus,
   RotateCcw,
   Save,
@@ -26,28 +25,24 @@ import {
 import SearchableSelect from './SearchableSelect.jsx';
 
 export default function ReportPreviewPanel({
-  previewMode = 'single',
-  onPreviewModeChange,
-  currentPage,
-  hasManualPdfEdits,
-  onUpdatePdfPage,
-  onResetPdfEdits,
-  onSaveEditedPdfToHistory,
-  onSaveAllHospitalRecaps,
-  savingRecap,
-  discountPct,
+  doctorPages = [],
   hospitalSummary,
   hospital,
   periodLabel,
+  discountPct,
   showDoctorFooter = true,
   onToggleDoctorFooter,
-  footerLeft = '',
-  footerRight = '',
+  onUpdateDoctorPage,
+  onResetDoctorPage,
+  onResetAllEdits,
+  onSavePagesToHistory,
+  savingRecap,
   savedRecaps,
   hospitals,
   onLoadSavedRecap,
   onDeleteSavedRecap,
 }) {
+  const [selectedPageKey, setSelectedPageKey] = useState('all');
   const [selectedBatchIds, setSelectedBatchIds] = useState([]);
   const [historyFilterHospitalId, setHistoryFilterHospitalId] = useState('all');
   const [showDoctorSubtitle, setShowDoctorSubtitle] = useState(false);
@@ -57,6 +52,17 @@ export default function ReportPreviewPanel({
   const hospitalById = useMemo(
     () => new Map(hospitals.map((h) => [h.id, h])),
     [hospitals]
+  );
+
+  const visiblePages = useMemo(() => {
+    if (selectedPageKey === 'all' || doctorPages.length <= 1) return doctorPages;
+    const found = doctorPages.filter((p) => p.key === selectedPageKey);
+    return found.length > 0 ? found : doctorPages;
+  }, [doctorPages, selectedPageKey]);
+
+  const hasAnyManualEdits = useMemo(
+    () => doctorPages.some((p) => p.hasManualEdits),
+    [doctorPages]
   );
 
   const filteredSavedRecaps = useMemo(() => {
@@ -94,82 +100,90 @@ export default function ReportPreviewPanel({
     };
   };
 
-  const handleDownloadSinglePdf = () => {
-    const safeNio = (currentPage.nio || currentPage.periodLabel || 'SANBE')
-      .replace(/[\\/:*?"<>|]/g, '-')
-      .trim();
-    generateMonitorSalesPdf([{ ...currentPage, showDoctorSubtitle }], `${safeNio}.pdf`, {
-      download: true,
-    });
-  };
+  const handleExportPdf = (openOnly = false) => {
+    if (visiblePages.length === 0) return;
 
-  const handlePreviewSinglePdf = () => {
-    generateMonitorSalesPdf([{ ...currentPage, showDoctorSubtitle }], 'preview.pdf', {
-      download: false,
-      openPreview: true,
-    });
-  };
+    const prepared = visiblePages.map((p) => ({
+      ...p,
+      showDoctorSubtitle,
+      showDoctorFooter: p.showDoctorFooter !== false && showDoctorFooter,
+    }));
 
-  const handleDownloadSingleExcel = async () => {
-    setExportingExcel(true);
-    try {
-      const safeName = (currentPage.nio || currentPage.periodLabel || 'SANBE')
-        .replace(/[\\/:*?"<>|]/g, '-')
-        .trim();
-      await generateMonitorSalesExcel([currentPage], `${safeName}.xlsx`);
-    } finally {
-      setExportingExcel(false);
-    }
-  };
-
-  const handleDownloadHospitalBundlePdf = (openOnly = false) => {
-    if (!hospitalSummary?.doctorRecaps?.length) return;
-    const safeName = `LAPORAN-${hospital?.name || 'RS'}-${periodLabel || ''}`
-      .replace(/[\\/:*?"<>|\s]+/g, '-')
-      .trim();
-    generateHospitalBundlePdf(
-      {
-        hospitalName: hospital?.name || 'RUMAH SAKIT',
-        reportTitle: hospital?.report_title || 'MONITOR SALES APOTEK',
-        periodLabel,
-        doctorRecaps: hospitalSummary.doctorRecaps,
-        grandTotalValue: hospitalSummary.grandTotalValue,
-        grandTotalBt: hospitalSummary.grandTotalBt,
-        includeSummaryPage: includeHospitalSummary,
-        includeDoctorPages: true,
-        showDoctorSubtitle,
-        showDoctorFooter,
-        footerLeft,
-        footerRight,
-      },
-      `${safeName}.pdf`,
-      { download: !openOnly, openPreview: openOnly }
-    );
-  };
-
-  const handleDownloadHospitalBundleExcel = async () => {
-    if (!hospitalSummary?.doctorRecaps?.length) return;
-    setExportingExcel(true);
-    try {
+    if (includeHospitalSummary && prepared.length > 1) {
       const safeName = `LAPORAN-${hospital?.name || 'RS'}-${periodLabel || ''}`
         .replace(/[\\/:*?"<>|\s]+/g, '-')
         .trim();
-      await generateHospitalBundleExcel(
+      generateHospitalBundlePdf(
         {
           hospitalName: hospital?.name || 'RUMAH SAKIT',
           reportTitle: hospital?.report_title || 'MONITOR SALES APOTEK',
           periodLabel,
-          doctorRecaps: hospitalSummary.doctorRecaps,
-          hospitalItems: hospitalSummary.hospitalItems,
-          grandTotalValue: hospitalSummary.grandTotalValue,
-          grandTotalBt: hospitalSummary.grandTotalBt,
-          includeSummarySheets: includeHospitalSummary,
+          doctorRecaps: prepared.map((p) => ({
+            ...p,
+            doctor_name: p.doctorName,
+          })),
+          grandTotalValue: prepared.reduce((s, p) => s + Number(p.totalValue || 0), 0),
+          grandTotalBt: prepared.reduce((s, p) => s + Number(p.totalBt || 0), 0),
+          includeSummaryPage: true,
+          includeDoctorPages: true,
+          showDoctorSubtitle,
           showDoctorFooter,
-          footerLeft,
-          footerRight,
         },
-        `${safeName}.xlsx`
+        `${safeName}.pdf`,
+        { download: !openOnly, openPreview: openOnly }
       );
+      return;
+    }
+
+    const baseName =
+      prepared.length === 1
+        ? prepared[0].nio || prepared[0].periodLabel || 'SANBE'
+        : `LAPORAN-${hospital?.name || 'RS'}-${periodLabel || ''}-${prepared.length}-HAL`;
+    const safeName = baseName.replace(/[\\/:*?"<>|\s]+/g, '-').trim();
+    generateMonitorSalesPdf(prepared, `${safeName}.pdf`, {
+      download: !openOnly,
+      openPreview: openOnly,
+    });
+  };
+
+  const handleExportExcel = async () => {
+    if (visiblePages.length === 0) return;
+    setExportingExcel(true);
+    try {
+      const prepared = visiblePages.map((p) => ({
+        ...p,
+        showDoctorFooter: p.showDoctorFooter !== false && showDoctorFooter,
+      }));
+
+      if (includeHospitalSummary && prepared.length > 1) {
+        const safeName = `LAPORAN-${hospital?.name || 'RS'}-${periodLabel || ''}`
+          .replace(/[\\/:*?"<>|\s]+/g, '-')
+          .trim();
+        await generateHospitalBundleExcel(
+          {
+            hospitalName: hospital?.name || 'RUMAH SAKIT',
+            reportTitle: hospital?.report_title || 'MONITOR SALES APOTEK',
+            periodLabel,
+            doctorRecaps: prepared.map((p) => ({
+              ...p,
+              doctor_name: p.doctorName,
+            })),
+            hospitalItems: hospitalSummary?.hospitalItems || [],
+            grandTotalValue: prepared.reduce((s, p) => s + Number(p.totalValue || 0), 0),
+            grandTotalBt: prepared.reduce((s, p) => s + Number(p.totalBt || 0), 0),
+            includeSummarySheets: true,
+            showDoctorFooter,
+          },
+          `${safeName}.xlsx`
+        );
+      } else {
+        const baseName =
+          prepared.length === 1
+            ? prepared[0].nio || prepared[0].periodLabel || 'SANBE'
+            : `LAPORAN-${hospital?.name || 'RS'}-${periodLabel || ''}-${prepared.length}-SHEET`;
+        const safeName = baseName.replace(/[\\/:*?"<>|\s]+/g, '-').trim();
+        await generateMonitorSalesExcel(prepared, `${safeName}.xlsx`);
+      }
     } finally {
       setExportingExcel(false);
     }
@@ -198,12 +212,9 @@ export default function ReportPreviewPanel({
     }
   };
 
-  // Helper mutasi langsung pada halaman PDF Preview
-  const visibleItems = currentPage.items || [];
-  const hospDocRecaps = hospitalSummary?.doctorRecaps || [];
-
-  const updateRowField = (rowIndex, field, rawVal) => {
-    const nextItems = visibleItems.map((it, idx) => {
+  // Helper mutasi langsung pada salah satu halaman dokter
+  const updateRowField = (page, rowIndex, field, rawVal) => {
+    const nextItems = (page.items || []).map((it, idx) => {
       if (idx !== rowIndex) return it;
       const updated = { ...it };
       if (field === 'item_label') {
@@ -217,21 +228,22 @@ export default function ReportPreviewPanel({
       return updated;
     });
     const nextTotal = nextItems.reduce((s, x) => s + Number(x.value || 0), 0);
-    onUpdatePdfPage({
-      ...currentPage,
+    onUpdateDoctorPage(page.key, {
+      ...page,
       items: nextItems,
       totalValue: nextTotal,
-      totalBt: currentPage.manualBtOverride
-        ? currentPage.totalBt
+      totalBt: page.manualBtOverride
+        ? page.totalBt
         : Math.round(nextTotal * (Number(discountPct || 0) / 100)),
     });
   };
 
-  const handleAddPdfRow = () => {
+  const handleAddPdfRow = (page) => {
+    const curItems = page.items || [];
     const nextItems = [
-      ...visibleItems,
+      ...curItems,
       {
-        line_no: visibleItems.length + 1,
+        line_no: curItems.length + 1,
         sanbe_product_id: null,
         item_label: 'ITEM OBAT BARU',
         hna: 0,
@@ -240,435 +252,140 @@ export default function ReportPreviewPanel({
         is_discounted: true,
       },
     ];
-    onUpdatePdfPage({
-      ...currentPage,
+    onUpdateDoctorPage(page.key, {
+      ...page,
       items: nextItems,
     });
   };
 
-  const handleDeletePdfRow = (rowIndex) => {
-    const nextItems = visibleItems
+  const handleDeletePdfRow = (page, rowIndex) => {
+    const nextItems = (page.items || [])
       .filter((_, idx) => idx !== rowIndex)
       .map((it, idx) => ({ ...it, line_no: idx + 1 }));
     const nextTotal = nextItems.reduce((s, x) => s + Number(x.value || 0), 0);
-    onUpdatePdfPage({
-      ...currentPage,
+    onUpdateDoctorPage(page.key, {
+      ...page,
       items: nextItems,
       totalValue: nextTotal,
-      totalBt: currentPage.manualBtOverride
-        ? currentPage.totalBt
+      totalBt: page.manualBtOverride
+        ? page.totalBt
         : Math.round(nextTotal * (Number(discountPct || 0) / 100)),
     });
   };
 
+  const sheetCount = visiblePages.length + (includeHospitalSummary && visiblePages.length > 1 ? 2 : 0);
+  const pageCount = visiblePages.length + (includeHospitalSummary && visiblePages.length > 1 ? 1 : 0);
+
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-      {/* Kolom Kiri: Switcher & Editable Preview A4 */}
+      {/* Kolom Kiri: Filter Dokter + Action Bar + Editable A4 Preview Pages */}
       <div className="space-y-4 xl:col-span-8">
         <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
-            <button
-              type="button"
-              onClick={() => onPreviewModeChange('single')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
-                previewMode === 'single'
-                  ? 'bg-white text-blue-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <User className="h-3.5 w-3.5" />
-              Format PDF Per Dokter (003R 031)
-            </button>
-            <button
-              type="button"
-              onClick={() => onPreviewModeChange('hospital')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
-                previewMode === 'hospital'
-                  ? 'bg-white text-blue-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Building2 className="h-3.5 w-3.5" />
-              Laporan Per Rumah Sakit ({hospDocRecaps.length} Dokter)
-            </button>
-          </div>
-
-          {previewMode === 'single' ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleDownloadSinglePdf}
-                disabled={visibleItems.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
-              >
-                <FileDown className="h-4 w-4" />
-                Download PDF
-              </button>
-              <button
-                type="button"
-                onClick={handlePreviewSinglePdf}
-                disabled={visibleItems.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                <ExternalLink className="h-4 w-4" />
-                Buka PDF
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadSingleExcel}
-                disabled={visibleItems.length === 0 || exportingExcel}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-              >
-                <FileSpreadsheet className="h-4 w-4" />
-                {exportingExcel ? 'Membuat Excel...' : 'Download Excel'}
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                disabled={visibleItems.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                <Printer className="h-4 w-4" />
-                Cetak
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleDownloadHospitalBundlePdf(false)}
-                disabled={hospDocRecaps.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
-              >
-                <FileDown className="h-4 w-4" />
-                Download PDF ({hospDocRecaps.length + (includeHospitalSummary ? 1 : 0)} Hal Pisah)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDownloadHospitalBundlePdf(true)}
-                disabled={hospDocRecaps.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                <ExternalLink className="h-4 w-4" />
-                Buka PDF
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadHospitalBundleExcel}
-                disabled={hospDocRecaps.length === 0 || exportingExcel}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-              >
-                <FileSpreadsheet className="h-4 w-4" />
-                {exportingExcel
-                  ? 'Membuat Excel...'
-                  : `Download Excel (${hospDocRecaps.length + (includeHospitalSummary ? 2 : 0)} Sheet Pisah)`}
-              </button>
-              {onSaveAllHospitalRecaps && (
-                <button
-                  type="button"
-                  onClick={onSaveAllHospitalRecaps}
-                  disabled={savingRecap || hospDocRecaps.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-                >
-                  <Save className="h-4 w-4" />
-                  {savingRecap ? 'Menyimpan...' : `Simpan Semua (${hospDocRecaps.length}) ke History`}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Opsi Tampilan & Status Edit Langsung PDF */}
-        {previewMode === 'single' && (
-          <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-4">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700">
-                <Pencil className="h-3.5 w-3.5" />
-                PDF Dapat Diedit Langsung (klik teks/angka di kertas preview)
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700">
+              <Building2 className="h-4 w-4 text-blue-600" />
+              <span>
+                {hospital?.name || 'Rumah Sakit'} ({doctorPages.length} Dokter)
               </span>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={currentPage.showDoctorFooter !== false}
-                  onChange={(e) =>
-                    onUpdatePdfPage({ ...currentPage, showDoctorFooter: e.target.checked })
-                  }
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                Nama Dokter di Footer PDF (Opsional)
-              </label>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={showDoctorSubtitle}
-                  onChange={(e) => setShowDoctorSubtitle(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                Nama Dokter di Atas Tabel
-              </label>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {hasManualPdfEdits && (
-                <button
-                  type="button"
-                  onClick={onResetPdfEdits}
-                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  Reset ke Hasil Rekap
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onSaveEditedPdfToHistory}
-                disabled={savingRecap || visibleItems.length === 0}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-              >
-                <Save className="h-3 w-3 text-blue-600" />
-                {savingRecap ? 'Menyimpan...' : 'Simpan ke Riwayat'}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Preview Kertas A4 (Inline Editable!) */}
-        {previewMode === 'single' ? (
-          <div className="print-only-sheet relative mx-auto flex min-h-[820px] max-w-[780px] flex-col justify-between rounded-lg border border-slate-300 bg-white p-10 text-black shadow-md">
-            <div>
-              {/* Header Judul & NIO Editable */}
-              <div className="text-center">
-                <input
-                  type="text"
-                  value={currentPage.reportTitle || ''}
-                  onChange={(e) =>
-                    onUpdatePdfPage({
-                      ...currentPage,
-                      reportTitle: e.target.value.toUpperCase(),
-                    })
-                  }
-                  className="w-full rounded border border-transparent bg-transparent text-center text-[15px] font-bold uppercase tracking-wide text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                />
-                <div className="mt-0.5 flex items-center justify-center gap-1 text-[14px] font-bold text-black">
-                  <span>NIO :</span>
-                  <input
-                    type="text"
-                    value={currentPage.nio || ''}
-                    onChange={(e) =>
-                      onUpdatePdfPage({ ...currentPage, nio: e.target.value })
-                    }
-                    className="w-72 rounded border border-transparent bg-transparent text-center text-[14px] font-bold text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                  />
-                </div>
-                {showDoctorSubtitle && currentPage.doctorName && (
-                  <p className="mt-1 text-[12px] font-medium text-slate-700">
-                    DOKTER : {String(currentPage.doctorName).toUpperCase()}
-                  </p>
-                )}
-              </div>
-
-              {/* Tabel PDF Editable */}
-              <div className="mt-5">
-                <table className="w-full border-collapse border border-black text-[13px] text-black">
-                  <thead>
-                    <tr>
-                      <th
-                        rowSpan={2}
-                        className="w-[44px] border border-black px-2 py-1.5 text-center font-bold"
-                      >
-                        NO
-                      </th>
-                      <th
-                        rowSpan={2}
-                        className="border border-black px-3 py-1.5 text-center font-bold"
-                      >
-                        ITEM
-                      </th>
-                      <th
-                        rowSpan={2}
-                        className="w-[115px] border border-black px-3 py-1.5 text-center font-bold"
-                      >
-                        HNA
-                      </th>
-                      <th
-                        colSpan={2}
-                        className="border border-black px-2 py-1 text-center font-bold"
-                      >
-                        <input
-                          type="text"
-                          value={currentPage.periodLabel || ''}
-                          onChange={(e) =>
-                            onUpdatePdfPage({ ...currentPage, periodLabel: e.target.value })
-                          }
-                          className="w-24 rounded border border-transparent bg-transparent text-center font-bold text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                        />
-                      </th>
-                    </tr>
-                    <tr>
-                      <th className="w-[80px] border border-black px-2 py-1 text-center font-bold">
-                        UNIT
-                      </th>
-                      <th className="w-[145px] border border-black px-3 py-1 text-center font-bold">
-                        VALUE
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleItems.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={5}
-                          className="border border-black px-4 py-8 text-center text-slate-400"
-                        >
-                          Belum ada item rekap. Klik <strong>+ Tambah Baris</strong> di bawah atau paste data di Tab 1.
-                        </td>
-                      </tr>
-                    ) : (
-                      visibleItems.map((it, idx) => (
-                        <tr key={`pdf-row-${idx}`} className="group">
-                          <td className="border border-black px-2 py-1 text-center">
-                            {idx + 1}
-                          </td>
-                          <td className="border border-black px-1.5 py-0.5 text-left">
-                            <input
-                              type="text"
-                              value={it.item_label || ''}
-                              onChange={(e) =>
-                                updateRowField(idx, 'item_label', e.target.value)
-                              }
-                              className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 uppercase text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                            />
-                          </td>
-                          <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">
-                            <input
-                              type="number"
-                              value={it.hna}
-                              onChange={(e) => updateRowField(idx, 'hna', e.target.value)}
-                              className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-right tabular-nums text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                            />
-                          </td>
-                          <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">
-                            <input
-                              type="number"
-                              step="any"
-                              value={it.unit}
-                              onChange={(e) => updateRowField(idx, 'unit', e.target.value)}
-                              className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-right tabular-nums text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                            />
-                          </td>
-                          <td className="relative border border-black px-2.5 py-1 text-right tabular-nums">
-                            <span>{formatIdNumber(it.value)}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePdfRow(idx)}
-                              title="Hapus baris ini dari PDF"
-                              className="no-print absolute -right-7 top-1 hidden rounded bg-rose-50 p-1 text-rose-600 shadow-sm hover:bg-rose-100 group-hover:inline-flex"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                    <tr>
-                      <td
-                        colSpan={4}
-                        className="border border-black px-3 py-1.5 text-center font-bold"
-                      >
-                        TOTAL
-                      </td>
-                      <td className="border border-black px-2.5 py-1.5 text-right font-bold tabular-nums">
-                        {formatIdNumber(currentPage.totalValue)}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td
-                        colSpan={4}
-                        className="border border-black px-3 py-1.5 text-center font-bold"
-                      >
-                        TOTAL BT
-                      </td>
-                      <td className="border border-black px-1.5 py-1 text-right font-bold tabular-nums">
-                        <input
-                          type="number"
-                          value={currentPage.totalBt}
-                          onChange={(e) =>
-                            onUpdatePdfPage({
-                              ...currentPage,
-                              totalBt: Number(e.target.value) || 0,
-                              manualBtOverride: true,
-                            })
-                          }
-                          title="Klik untuk ubah TOTAL BT secara langsung"
-                          className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-right font-bold tabular-nums text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                        />
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-
-                <div className="no-print mt-2 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={handleAddPdfRow}
-                    className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-300 bg-blue-50/60 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
-                  >
-                    <Plus className="h-3 w-3" />
-                    Tambah Baris di PDF
-                  </button>
-                </div>
-              </div>
-
-              {(currentPage.footerLeft || currentPage.footerRight) && (
-                <div className="mt-5 flex items-center justify-between text-[13px] font-medium text-black">
-                  <input
-                    type="text"
-                    value={currentPage.footerLeft || ''}
-                    onChange={(e) =>
-                      onUpdatePdfPage({ ...currentPage, footerLeft: e.target.value })
-                    }
-                    className="w-48 rounded border border-transparent bg-transparent hover:border-blue-300 focus:border-blue-500 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={currentPage.footerRight || ''}
-                    onChange={(e) =>
-                      onUpdatePdfPage({ ...currentPage, footerRight: e.target.value })
-                    }
-                    className="w-48 rounded border border-transparent bg-transparent text-right hover:border-blue-300 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Footer Bawah Halaman PDF: Nama Dokter Opsional */}
-            {currentPage.showDoctorFooter !== false && (
-              <div className="mt-12 border-t border-dashed border-slate-200 pt-2 text-[11.5px] italic text-slate-600">
-                <div className="flex items-center gap-1">
-                  <span>Dokter :</span>
-                  <input
-                    type="text"
-                    value={currentPage.doctorFooterText ?? currentPage.doctorName ?? ''}
-                    onChange={(e) =>
-                      onUpdatePdfPage({
-                        ...currentPage,
-                        doctorFooterText: e.target.value,
-                      })
-                    }
-                    placeholder="Nama dokter (opsional)..."
-                    className="flex-1 rounded border border-transparent bg-transparent italic text-slate-700 hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
-                  />
-                </div>
-              </div>
+            {doctorPages.length > 1 && (
+              <SearchableSelect
+                className="w-64"
+                compact={true}
+                value={selectedPageKey}
+                onChange={(val) => setSelectedPageKey(val || 'all')}
+                placeholder={`Semua Dokter (${doctorPages.length} Hal)`}
+                searchPlaceholder="Cari nama dokter..."
+                pageSize={15}
+                options={[
+                  { value: 'all', label: `Semua Dokter (${doctorPages.length} Halaman)` },
+                  ...doctorPages.map((p) => ({
+                    value: p.key,
+                    label: p.doctorName,
+                    sublabel: p.nio,
+                    badge: `${p.items?.length || 0} item`,
+                  })),
+                ]}
+              />
             )}
           </div>
-        ) : (
-          /* Preview Multi-Dokter Rumah Sakit: Per Rekap Pisah Halaman PDF & Sheet Excel */
-          <div className="space-y-6">
-            <div className="no-print flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
-              <span className="font-semibold text-blue-700">
-                Mode Banyak Dokter: 1 Dokter = 1 Halaman PDF &amp; 1 Sheet Excel Terpisah
-              </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleExportPdf(false)}
+              disabled={visiblePages.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
+            >
+              <FileDown className="h-4 w-4" />
+              Download PDF ({pageCount} Hal)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportPdf(true)}
+              disabled={visiblePages.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <ExternalLink className="h-4 w-4" />
+              Buka PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={visiblePages.length === 0 || exportingExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              {exportingExcel ? 'Membuat...' : `Download Excel (${sheetCount} Sheet)`}
+            </button>
+            <button
+              type="button"
+              onClick={() => onSavePagesToHistory(visiblePages)}
+              disabled={savingRecap || visiblePages.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" />
+              {savingRecap ? 'Menyimpan...' : `Simpan (${visiblePages.length}) ke Riwayat`}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              disabled={visiblePages.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Printer className="h-4 w-4" />
+              Cetak
+            </button>
+          </div>
+        </div>
+
+        {/* Opsi Tampilan PDF & Edit Langsung */}
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700">
+              <Pencil className="h-3.5 w-3.5" />
+              Bisa Diedit Langsung (klik teks atau angka di halaman bawah)
+            </span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={showDoctorFooter}
+                onChange={(e) => onToggleDoctorFooter(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              Nama Dokter di Footer PDF
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={showDoctorSubtitle}
+                onChange={(e) => setShowDoctorSubtitle(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              Nama Dokter di Atas Tabel
+            </label>
+            {visiblePages.length > 1 && (
               <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
                 <input
                   type="checkbox"
@@ -676,216 +393,357 @@ export default function ReportPreviewPanel({
                   onChange={(e) => setIncludeHospitalSummary(e.target.checked)}
                   className="rounded border-slate-300 text-blue-600"
                 />
-                Sertakan Halaman/Sheet Ringkasan RS
+                Sertakan Ringkasan RS
               </label>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={showDoctorFooter}
-                  onChange={(e) => onToggleDoctorFooter && onToggleDoctorFooter(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                Nama Dokter di Footer PDF
-              </label>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={showDoctorSubtitle}
-                  onChange={(e) => setShowDoctorSubtitle(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                Nama Dokter di Atas Tabel
-              </label>
-            </div>
+            )}
+          </div>
 
-            <div className="print-only-sheet mx-auto max-w-[780px] rounded-lg border border-slate-300 bg-white p-10 text-black shadow-md">
-              <div className="text-center">
-                <h2 className="text-[15px] font-bold tracking-wide text-black">
-                  REKAP PEMAKAIAN OBAT PER DOKTER — {String(hospital?.name || '').toUpperCase()}
-                </h2>
-                <p className="mt-0.5 text-[13px] font-bold text-black">
-                  PERIODE : {periodLabel || '-'}
-                </p>
-              </div>
+          {hasAnyManualEdits && (
+            <button
+              type="button"
+              onClick={onResetAllEdits}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Kembalikan Semua ke Awal
+            </button>
+          )}
+        </div>
 
-              <div className="mt-5">
-                <table className="w-full border-collapse border border-black text-[12px] text-black">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="w-[36px] border border-black px-2 py-1.5 text-center font-bold">
-                        NO
-                      </th>
-                      <th className="border border-black px-2.5 py-1.5 text-left font-bold">
-                        NAMA DOKTER
-                      </th>
-                      <th className="border border-black px-2.5 py-1.5 text-left font-bold">
-                        NIO
-                      </th>
-                      <th className="w-[55px] border border-black px-2 py-1.5 text-center font-bold">
-                        ITEM
-                      </th>
-                      <th className="w-[120px] border border-black px-2.5 py-1.5 text-right font-bold">
-                        TOTAL VALUE
-                      </th>
-                      <th className="w-[110px] border border-black px-2.5 py-1.5 text-right font-bold">
-                        TOTAL BT
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {hospDocRecaps.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={6}
-                          className="border border-black px-4 py-8 text-center text-slate-400"
-                        >
-                          Belum ada dokter terekap untuk rumah sakit ini. Paste data dari Excel RS pada tab 1.
-                        </td>
-                      </tr>
-                    ) : (
-                      hospDocRecaps.map((d, idx) => (
-                        <tr key={d.key}>
-                          <td className="border border-black px-2 py-1 text-center">{idx + 1}</td>
-                          <td className="border border-black px-2.5 py-1 text-left">
-                            {d.doctor_name}
-                          </td>
-                          <td className="border border-black px-2.5 py-1 text-left font-mono text-[11px]">
-                            {d.nio || '-'}
-                          </td>
-                          <td className="border border-black px-2 py-1 text-center">
-                            {d.items.length}
-                          </td>
-                          <td className="border border-black px-2.5 py-1 text-right tabular-nums">
-                            {formatIdNumber(d.totalValue)}
-                          </td>
-                          <td className="border border-black px-2.5 py-1 text-right tabular-nums">
-                            {formatIdNumber(d.totalBt)}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                    <tr>
-                      <td
-                        colSpan={4}
-                        className="border border-black px-3 py-1.5 text-center font-bold"
-                      >
-                        TOTAL RUMAH SAKIT
-                      </td>
-                      <td className="border border-black px-2.5 py-1.5 text-right font-bold tabular-nums">
-                        {formatIdNumber(hospitalSummary?.grandTotalValue || 0)}
-                      </td>
-                      <td className="border border-black px-2.5 py-1.5 text-right font-bold tabular-nums">
-                        {formatIdNumber(hospitalSummary?.grandTotalBt || 0)}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {hospDocRecaps.map((d, docIdx) => (
-              <div
-                key={d.key}
-                className="print-only-sheet mx-auto max-w-[780px] rounded-lg border border-slate-300 bg-white p-10 text-black shadow-md"
-              >
-                <div className="no-print mb-3 flex items-center justify-between border-b border-dashed border-slate-200 pb-2 text-[11px] font-semibold text-blue-700">
-                  <span>Halaman PDF {docIdx + (includeHospitalSummary ? 2 : 1)} / Sheet {docIdx + (includeHospitalSummary ? 3 : 1)}</span>
-                  <span className="text-slate-500">{d.doctor_name}</span>
-                </div>
+        {visiblePages.length === 0 ? (
+          <div className="mx-auto max-w-[780px] rounded-xl border border-dashed border-slate-300 bg-white p-12 text-center text-xs text-slate-400">
+            Belum ada data rekap untuk ditampilkan. Silakan isi data penjualan pada langkah 1. Input Data Penjualan.
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* Ringkasan RS (Hanya tampil jika user centang Sertakan Ringkasan RS & >1 dokter) */}
+            {includeHospitalSummary && visiblePages.length > 1 && (
+              <div className="print-only-sheet mx-auto max-w-[780px] rounded-lg border border-slate-300 bg-white p-10 text-black shadow-md">
                 <div className="text-center">
-                  <h2 className="text-[14px] font-bold tracking-wide text-black">
-                    {String(hospital?.report_title || 'MONITOR SALES APOTEK').toUpperCase()}
+                  <h2 className="text-[15px] font-bold tracking-wide text-black">
+                    REKAP PEMAKAIAN OBAT PER DOKTER — {String(hospital?.name || '').toUpperCase()}
                   </h2>
                   <p className="mt-0.5 text-[13px] font-bold text-black">
-                    NIO : {d.nio || '-'}
+                    PERIODE : {periodLabel || '-'}
                   </p>
-                  {showDoctorSubtitle && d.doctor_name && (
-                    <p className="mt-0.5 text-[12px] font-medium text-black">
-                      DOKTER : {String(d.doctor_name).toUpperCase()}
-                    </p>
-                  )}
                 </div>
 
                 <div className="mt-5">
                   <table className="w-full border-collapse border border-black text-[12px] text-black">
                     <thead>
-                      <tr>
-                        <th rowSpan={2} className="w-[42px] border border-black px-2 py-1 text-center font-bold">
+                      <tr className="bg-slate-100">
+                        <th className="w-[36px] border border-black px-2 py-1.5 text-center font-bold">
                           NO
                         </th>
-                        <th rowSpan={2} className="border border-black px-2.5 py-1 text-center font-bold">
+                        <th className="border border-black px-2.5 py-1.5 text-left font-bold">
+                          NAMA DOKTER
+                        </th>
+                        <th className="border border-black px-2.5 py-1.5 text-left font-bold">
+                          NIO
+                        </th>
+                        <th className="w-[55px] border border-black px-2 py-1.5 text-center font-bold">
                           ITEM
                         </th>
-                        <th rowSpan={2} className="w-[95px] border border-black px-2.5 py-1 text-center font-bold">
-                          HNA
+                        <th className="w-[120px] border border-black px-2.5 py-1.5 text-right font-bold">
+                          TOTAL VALUE
                         </th>
-                        <th colSpan={2} className="border border-black px-2 py-1 text-center font-bold">
-                          {periodLabel || ''}
-                        </th>
-                      </tr>
-                      <tr>
-                        <th className="w-[65px] border border-black px-2 py-1 text-center font-bold">
-                          UNIT
-                        </th>
-                        <th className="w-[115px] border border-black px-2.5 py-1 text-center font-bold">
-                          VALUE
+                        <th className="w-[110px] border border-black px-2.5 py-1.5 text-right font-bold">
+                          TOTAL BT
                         </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {d.items.map((it, idx) => (
-                        <tr key={`${d.key}-${idx}`}>
-                          <td className="border border-black px-2 py-1 text-center">
-                            {it.line_no ?? idx + 1}
-                          </td>
+                      {visiblePages.map((p, idx) => (
+                        <tr key={`sum-${p.key}`}>
+                          <td className="border border-black px-2 py-1 text-center">{idx + 1}</td>
                           <td className="border border-black px-2.5 py-1 text-left">
-                            {String(it.item_label || '').toUpperCase()}
+                            {p.doctorName}
+                          </td>
+                          <td className="border border-black px-2.5 py-1 text-left font-mono text-[11px]">
+                            {p.nio || '-'}
+                          </td>
+                          <td className="border border-black px-2 py-1 text-center">
+                            {p.items?.length || 0}
                           </td>
                           <td className="border border-black px-2.5 py-1 text-right tabular-nums">
-                            {formatIdNumber(it.hna)}
-                          </td>
-                          <td className="border border-black px-2 py-1 text-right tabular-nums">
-                            {formatIdNumber(it.unit, Number.isInteger(Number(it.unit)) ? 0 : 2)}
+                            {formatIdNumber(p.totalValue)}
                           </td>
                           <td className="border border-black px-2.5 py-1 text-right tabular-nums">
-                            {formatIdNumber(it.value)}
+                            {formatIdNumber(p.totalBt)}
                           </td>
                         </tr>
                       ))}
                       <tr>
-                        <td colSpan={4} className="border border-black px-3 py-1.5 text-center font-bold">
-                          TOTAL
+                        <td
+                          colSpan={4}
+                          className="border border-black px-3 py-1.5 text-center font-bold"
+                        >
+                          TOTAL RUMAH SAKIT
                         </td>
                         <td className="border border-black px-2.5 py-1.5 text-right font-bold tabular-nums">
-                          {formatIdNumber(d.totalValue)}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td colSpan={4} className="border border-black px-3 py-1.5 text-center font-bold">
-                          TOTAL BT
+                          {formatIdNumber(
+                            visiblePages.reduce((s, p) => s + Number(p.totalValue || 0), 0)
+                          )}
                         </td>
                         <td className="border border-black px-2.5 py-1.5 text-right font-bold tabular-nums">
-                          {formatIdNumber(d.totalBt)}
+                          {formatIdNumber(
+                            visiblePages.reduce((s, p) => s + Number(p.totalBt || 0), 0)
+                          )}
                         </td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
-
-                {(footerLeft || footerRight) && (
-                  <div className="mt-4 flex items-center justify-between text-[12px] font-medium text-black">
-                    <span>{footerLeft}</span>
-                    <span>{footerRight}</span>
-                  </div>
-                )}
-
-                {showDoctorFooter && d.doctor_name && (
-                  <div className="mt-8 border-t border-dashed border-slate-200 pt-2 text-[11px] italic text-slate-600">
-                    Dokter : {d.doctor_name}
-                  </div>
-                )}
               </div>
-            ))}
+            )}
+
+            {/* Halaman Detail Editable per Dokter */}
+            {visiblePages.map((page, pageIdx) => {
+              const items = page.items || [];
+              return (
+                <div
+                  key={page.key}
+                  className="print-only-sheet relative mx-auto flex min-h-[780px] max-w-[780px] flex-col justify-between rounded-lg border border-slate-300 bg-white p-10 text-black shadow-md"
+                >
+                  <div>
+                    <div className="no-print mb-3 flex items-center justify-between border-b border-dashed border-slate-200 pb-2 text-[11px]">
+                      <span className="font-semibold text-blue-700">
+                        Halaman {pageIdx + 1} — {page.doctorName}
+                      </span>
+                      {page.hasManualEdits && (
+                        <button
+                          type="button"
+                          onClick={() => onResetDoctorPage(page.key)}
+                          className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          Kembalikan Data Dokter Ini
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Header Judul & NIO Editable */}
+                    <div className="text-center">
+                      <input
+                        type="text"
+                        value={page.reportTitle || ''}
+                        onChange={(e) =>
+                          onUpdateDoctorPage(page.key, {
+                            ...page,
+                            reportTitle: e.target.value.toUpperCase(),
+                          })
+                        }
+                        title="Klik untuk edit judul laporan PDF"
+                        className="w-full rounded border border-transparent bg-transparent text-center text-[15px] font-bold tracking-wide text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
+                      />
+                      <div className="mt-0.5 flex items-center justify-center gap-1 text-[14px] font-bold text-black">
+                        <span>NIO :</span>
+                        <input
+                          type="text"
+                          value={page.nio || ''}
+                          onChange={(e) =>
+                            onUpdateDoctorPage(page.key, { ...page, nio: e.target.value })
+                          }
+                          title="Klik untuk edit NIO langsung di PDF"
+                          className="w-64 rounded border border-transparent bg-transparent px-1 font-bold text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
+                        />
+                      </div>
+                      {showDoctorSubtitle && page.doctorName && (
+                        <p className="mt-0.5 text-[12px] font-medium text-black">
+                          DOKTER : {String(page.doctorName).toUpperCase()}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Tabel Format Monitor Sales 003R 031 (Editable) */}
+                    <div className="mt-5">
+                      <table className="w-full border-collapse border border-black text-[12.5px] text-black">
+                        <thead>
+                          <tr>
+                            <th
+                              rowSpan={2}
+                              className="w-[42px] border border-black px-2 py-1 text-center font-bold"
+                            >
+                              NO
+                            </th>
+                            <th
+                              rowSpan={2}
+                              className="border border-black px-2.5 py-1 text-center font-bold"
+                            >
+                              ITEM
+                            </th>
+                            <th
+                              rowSpan={2}
+                              className="w-[95px] border border-black px-2.5 py-1 text-center font-bold"
+                            >
+                              HNA
+                            </th>
+                            <th
+                              colSpan={2}
+                              className="border border-black px-2 py-1 text-center font-bold"
+                            >
+                              {page.periodLabel || periodLabel || ''}
+                            </th>
+                          </tr>
+                          <tr>
+                            <th className="w-[65px] border border-black px-2 py-1 text-center font-bold">
+                              UNIT
+                            </th>
+                            <th className="w-[125px] border border-black px-2.5 py-1 text-center font-bold">
+                              VALUE
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {items.map((it, idx) => (
+                            <tr key={`${page.key}-${idx}`} className="group">
+                              <td className="relative border border-black px-2 py-1 text-center">
+                                <span>{it.line_no ?? idx + 1}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePdfRow(page, idx)}
+                                  title="Hapus baris"
+                                  className="no-print absolute -left-5 top-1/2 hidden -translate-y-1/2 rounded bg-rose-100 p-0.5 text-rose-600 group-hover:block"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </td>
+                              <td className="border border-black px-1 py-0.5 text-left">
+                                <input
+                                  type="text"
+                                  value={it.item_label || ''}
+                                  onChange={(e) =>
+                                    updateRowField(page, idx, 'item_label', e.target.value)
+                                  }
+                                  className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-normal uppercase text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
+                                />
+                              </td>
+                              <td className="border border-black px-1 py-0.5 text-right">
+                                <input
+                                  type="number"
+                                  value={it.hna}
+                                  onChange={(e) =>
+                                    updateRowField(page, idx, 'hna', e.target.value)
+                                  }
+                                  className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 text-right tabular-nums text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
+                                />
+                              </td>
+                              <td className="border border-black px-1 py-0.5 text-right">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={it.unit}
+                                  onChange={(e) =>
+                                    updateRowField(page, idx, 'unit', e.target.value)
+                                  }
+                                  className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-right tabular-nums text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
+                                />
+                              </td>
+                              <td className="border border-black px-2.5 py-1 text-right tabular-nums">
+                                {formatIdNumber(it.value)}
+                              </td>
+                            </tr>
+                          ))}
+                          <tr>
+                            <td
+                              colSpan={4}
+                              className="border border-black px-3 py-1.5 text-center font-bold"
+                            >
+                              TOTAL
+                            </td>
+                            <td className="border border-black px-2.5 py-1.5 text-right font-bold tabular-nums">
+                              {formatIdNumber(page.totalValue)}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td
+                              colSpan={4}
+                              className="border border-black px-3 py-1.5 text-center font-bold"
+                            >
+                              TOTAL BT
+                            </td>
+                            <td className="border border-black px-1.5 py-1 text-right font-bold tabular-nums">
+                              <input
+                                type="number"
+                                value={page.totalBt}
+                                onChange={(e) =>
+                                  onUpdateDoctorPage(page.key, {
+                                    ...page,
+                                    totalBt: Number(e.target.value) || 0,
+                                    manualBtOverride: true,
+                                  })
+                                }
+                                title="Klik untuk ubah TOTAL BT secara langsung"
+                                className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-right font-bold tabular-nums text-black hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
+                              />
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+
+                      <div className="no-print mt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleAddPdfRow(page)}
+                          className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-300 bg-blue-50/60 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Tambah Baris di PDF
+                        </button>
+                      </div>
+                    </div>
+
+                    {(page.footerLeft || page.footerRight) && (
+                      <div className="mt-5 flex items-center justify-between text-[13px] font-medium text-black">
+                        <input
+                          type="text"
+                          value={page.footerLeft || ''}
+                          onChange={(e) =>
+                            onUpdateDoctorPage(page.key, {
+                              ...page,
+                              footerLeft: e.target.value,
+                            })
+                          }
+                          className="w-48 rounded border border-transparent bg-transparent hover:border-blue-300 focus:border-blue-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={page.footerRight || ''}
+                          onChange={(e) =>
+                            onUpdateDoctorPage(page.key, {
+                              ...page,
+                              footerRight: e.target.value,
+                            })
+                          }
+                          className="w-48 rounded border border-transparent bg-transparent text-right hover:border-blue-300 focus:border-blue-500 focus:outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Footer Bawah Halaman PDF: Nama Dokter Opsional */}
+                  {showDoctorFooter && (
+                    <div className="mt-10 border-t border-dashed border-slate-200 pt-2 text-[11.5px] italic text-slate-600">
+                      <div className="flex items-center gap-1">
+                        <span>Dokter :</span>
+                        <input
+                          type="text"
+                          value={page.doctorFooterText ?? page.doctorName ?? ''}
+                          onChange={(e) =>
+                            onUpdateDoctorPage(page.key, {
+                              ...page,
+                              doctorFooterText: e.target.value,
+                            })
+                          }
+                          placeholder="Nama dokter (opsional)..."
+                          className="flex-1 rounded border border-transparent bg-transparent italic text-slate-700 hover:border-blue-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

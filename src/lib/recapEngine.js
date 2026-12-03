@@ -454,7 +454,7 @@ export function buildHospitalAllDoctorsRecap({
       .filter((it) => it.is_included !== false)
       .map((it, idx) => ({ ...it, line_no: idx + 1 }));
 
-    if (items.length === 0) continue;
+    if (itemsRaw.length === 0) continue;
 
     const totals = calculateRecapTotals(items, discountPct);
     const { month, year } = parsePeriodMonthYear(periodLabel);
@@ -475,6 +475,7 @@ export function buildHospitalAllDoctorsRecap({
 
     doctorRecaps.push({
       key: group.key,
+      canonicalKey: group.canonicalKey,
       doctor_id: group.doctor_id,
       doctor_name: group.doctor_name,
       doctor_status: group.doctor_status,
@@ -483,6 +484,7 @@ export function buildHospitalAllDoctorsRecap({
       showDoctorFooter,
       doctorFooterText: group.doctor_name,
       items,
+      rawItems: itemsRaw,
       ...totals,
     });
 

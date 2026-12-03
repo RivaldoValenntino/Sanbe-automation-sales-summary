@@ -351,8 +351,8 @@ export function buildInputGridWorkbook({
     { width: 38 }, // B: Nama Item RS
     { width: 12 }, // C: Unit
     { width: 34 }, // D: Dokter
-    { width: 38 }, // E: Master Obat SANBE (Opsional)
-    { width: 15 }, // F: HNA Custom (Opsional)
+    { width: 38 }, // E: Produk SANBE (Opsional)
+    { width: 15 }, // F: HNA (Opsional)
   ];
 
   ws.mergeCells('A1:F1');
@@ -360,10 +360,10 @@ export function buildInputGridWorkbook({
   ws.getCell('A1').font = { name: 'Calibri', size: 12, bold: true };
 
   ws.mergeCells('A2:F2');
-  ws.getCell('A2').value = 'Petunjuk: Isi kolom Nama Item RS, Unit, dan Dokter. Kolom Master Obat SANBE & HNA boleh dikosongkan (sistem otomatis mencocokkan via Fuzzy Matching saat Import).';
+  ws.getCell('A2').value = 'Petunjuk: Isi kolom Nama Item RS, Unit, dan Dokter. Kolom Produk SANBE & HNA boleh dikosongkan karena akan dicocokkan otomatis saat file di-import.';
   ws.getCell('A2').font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF475569' } };
 
-  const headers = ['No', 'Nama Item RS', 'Unit', 'Dokter', 'Master Obat SANBE (Opsional)', 'HNA (Opsional)'];
+  const headers = ['No', 'Nama Item RS', 'Unit', 'Dokter', 'Produk SANBE (Opsional)', 'HNA (Opsional)'];
   const hdrRow = ws.getRow(4);
   headers.forEach((h, i) => {
     const c = hdrRow.getCell(i + 1);
@@ -422,7 +422,7 @@ export function buildInputGridWorkbook({
     if (hospDocs.length > 0) {
       const wsDoc = wb.addWorksheet('Referensi Dokter RS');
       wsDoc.columns = [{ width: 10 }, { width: 38 }, { width: 22 }, { width: 22 }];
-      wsDoc.getRow(1).values = ['Kode Urut', 'Nama Dokter', 'Spesialisasi', 'Template NIO'];
+      wsDoc.getRow(1).values = ['Kode Urut', 'Nama Dokter', 'Spesialisasi', 'Format NIO'];
       for (let c = 1; c <= 4; c++) {
         wsDoc.getRow(1).getCell(c).font = { bold: true };
         wsDoc.getRow(1).getCell(c).border = THIN_BORDER;
@@ -526,7 +526,7 @@ export async function parseInputExcelFile(arrayBuffer, { products = [], fallback
     const idxItem = hdr.findIndex((c) => c === 'NAMA ITEM RS' || c === 'NAMA ITEM');
     const idxUnit = hdr.findIndex((c) => c === 'UNIT' || c === 'JUMLAH' || c === 'QTY');
     const idxDoc = hdr.findIndex((c) => c === 'DOKTER' || c === 'NAMA DOKTER');
-    const idxMaster = hdr.findIndex((c) => c.includes('MASTER OBAT'));
+    const idxMaster = hdr.findIndex((c) => c.includes('PRODUK SANBE') || c.includes('MASTER OBAT'));
     const idxHna = hdr.findIndex((c) => c.startsWith('HNA'));
 
     const prodLookup = new Map();

@@ -18,9 +18,9 @@ export default function SupabaseGuideModal({
     setMessage('');
     try {
       await onSeedSupabase();
-      setMessage('Berhasil menyinkronkan 341 Master Obat, 83 RS/Outlet, 769 Dokter Masterlist BF1, Diskon BF1-1, & Mapping ke Supabase!');
+      setMessage('Berhasil mengisi & menyinkronkan 341 Produk SANBE, 83 RS/Outlet, 769 Dokter Masterlist BF1, Diskon BF1-1, & Padanan Obat ke Supabase!');
     } catch (err) {
-      setMessage(`Gagal seed: ${err.message}`);
+      setMessage(`Gagal mengisi data: ${err.message}`);
     } finally {
       setSeeding(false);
     }
@@ -53,11 +53,11 @@ export default function SupabaseGuideModal({
                 <span className="text-emerald-700">Terhubung Penuh ke Supabase</span>
               ) : dbMode === 'supabase_unseeded' ? (
                 <span className="text-amber-700">
-                  Terhubung ke Supabase (Tabel masih kosong — klik tombol Seed di bawah)
+                  Terhubung ke Supabase (Tabel masih kosong — klik tombol Isi Data di bawah)
                 </span>
               ) : (
                 <span className="text-amber-700">
-                  Mode Lokal (LocalStorage — isi .env untuk hubungkan ke Supabase)
+                  Mode Offline (Penyimpanan browser lokal — isi pengaturan koneksi untuk hubungkan ke Supabase)
                 </span>
               )}
             </div>
@@ -88,7 +88,7 @@ export default function SupabaseGuideModal({
               <code className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-900">
                 supabase/migrations/005_masterlist_bf1_2020.sql
               </code>{' '}
-              atau klik tombol <strong>Sinkronkan Master &amp; Seed ke Supabase</strong> di bawah.
+              atau klik tombol <strong>Isi Data Awal ke Supabase</strong> di bawah.
             </li>
             <li>
               File <code className="rounded bg-slate-100 px-1">.env</code> berisi{' '}
@@ -109,7 +109,7 @@ export default function SupabaseGuideModal({
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 <UploadCloud className="h-4 w-4" />
-                {seeding ? 'Menyinkronkan...' : 'Sinkronkan Master & Seed ke Supabase'}
+                {seeding ? 'Menyinkronkan...' : 'Isi Data Awal ke Supabase'}
               </button>
             </div>
           )}

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HotTable } from '@handsontable/react';
 import { registerAllModules } from 'handsontable/registry';
 import {
@@ -13,8 +13,16 @@ import {
   UserPlus,
   FileSpreadsheet,
   Upload,
+  ChevronDown,
+  ChevronRight,
+  ChevronLeft,
+  Search,
+  Stethoscope,
+  ChevronsDown,
+  ChevronsUp,
 } from 'lucide-react';
 import {
+  buildNioString,
   formatIdNumber,
   normalizeDoctorKey,
   normalizeName,
@@ -24,11 +32,413 @@ import {
 } from '../lib/pasteParser.js';
 import { generateInputGridExcel, parseInputExcelFile } from '../lib/excelGenerator.js';
 import { resolveDoctorForHospital } from '../lib/recapEngine.js';
-import SearchableSelect from './SearchableSelect.jsx';
+import CrudModal from './CrudModal.jsx';
 
 registerAllModules();
 
-const MIN_ROWS = 18;
+const MIN_ROWS_PER_DOCTOR = 8;
+const CARDS_PER_PAGE = 6;
+
+function rowBelongsToCard(row, res, card) {
+  if (!row) return false;
+  if (card.doctorId) {
+    if (row.doctor_id && row.doctor_id === card.doctorId) return true;
+    if (res?.doctor_id && res.doctor_id === card.doctorId) return true;
+  }
+  if (!card.doctorId && (row.doctor_id || res?.doctor_id)) {
+    return false;
+  }
+  const resKey = res?.doctor_canonical_key || normalizeDoctorKey(row.doctor_name) || normalizeName(row.doctor_name);
+  return Boolean(resKey && card.canonicalKey && resKey === card.canonicalKey);
+}
+
+function DoctorHandsontableCard({
+  card,
+  expanded,
+  onToggleExpand,
+  productLabels,
+  labelToProductId,
+  idToLabel,
+  onReplaceDoctorRows,
+  onRouteMultiDoctorRows,
+  onRegisterSingleDoctor,
+  onAutoSuggestDoctor,
+  onNotify,
+}) {
+  const hotRef = useRef(null);
+
+  const tableData = useMemo(() => {
+    const rows = card.entries.map(({ row, res }) => {
+      const pid = res?.sanbe_product_id || row.sanbe_product_id || null;
+      let statusLabel = '';
+      if (res?.status === 'mapped') {
+        if (res.match_source === 'fuzzy') statusLabel = 'Cocok Otomatis';
+        else if (res.is_saved_mapping) statusLabel = 'SANBE';
+        else statusLabel = 'Dipilih Manual';
+      } else if (res?.status === 'excluded_tag') statusLabel = 'Terfilter';
+      else if (res?.status === 'ignored') statusLabel = 'Diabaikan';
+      else if (res?.status === 'non_sanbe') statusLabel = 'Non-SANBE';
+      else if (res?.status === 'unmapped') statusLabel = 'Belum Cocok';
+
+      return [
+        row.hospital_item_name || '',
+        row.unit ?? '',
+        statusLabel,
+        pid ? idToLabel.get(pid) || '' : '',
+        res?.hna ? res.hna : '',
+        res?.status === 'mapped' ? res.subtotal : '',
+      ];
+    });
+
+    while (rows.length < MIN_ROWS_PER_DOCTOR) {
+      rows.push(['', '', '', '', '', '']);
+    }
+    return rows;
+  }, [card.entries, idToLabel]);
+
+  const handleBeforePaste = (data, coords) => {
+    if (!data || data.length === 0) return;
+    const maxCols = Math.max(...data.map((r) => r.length));
+    const startCol = coords?.[0]?.startCol ?? 0;
+
+    if (maxCols >= 2 && startCol === 0) {
+      const { rows: parsed, detectedFormat } = parsePastedMatrix(data, card.doctorName);
+      if (parsed.length > 0) {
+        const isFullExcelFormat =
+          detectedFormat === 'melinda3_full' || detectedFormat === 'melinda12_full';
+        const uniqueDocs = new Set(
+          parsed.map((p) => normalizeDoctorKey(p.doctor_name)).filter(Boolean)
+        );
+
+        if (isFullExcelFormat && uniqueDocs.size > 1) {
+          onRouteMultiDoctorRows(parsed, detectedFormat);
+          return false;
+        }
+
+        const stamped = parsed.map((p) => ({
+          ...p,
+          doctor_name: card.doctorName,
+          doctor_id: card.doctorId || null,
+        }));
+
+        const startRow = coords?.[0]?.startRow ?? 0;
+        const existingNonEmpty = card.entries
+          .map((e) => e.row)
+          .filter((r) => String(r.hospital_item_name || '').trim() !== '');
+
+        const nextDocRows =
+          startRow === 0 || existingNonEmpty.length === 0
+            ? stamped
+            : [...existingNonEmpty, ...stamped];
+
+        onReplaceDoctorRows(card, nextDocRows, detectedFormat);
+        return false;
+      }
+    }
+  };
+
+  const handleAfterChange = (changes, source) => {
+    if (!changes || source === 'loadData') return;
+    const updated = card.entries.map((e) => ({ ...e.row }));
+
+    for (const [rowIdx, colIdx, oldVal, newVal] of changes) {
+      if (oldVal === newVal) continue;
+      while (updated.length <= rowIdx) {
+        updated.push({
+          hospital_item_name: '',
+          unit: 0,
+          doctor_name: card.doctorName,
+          doctor_id: card.doctorId || null,
+          supplier: '',
+          sanbe_product_id: null,
+        });
+      }
+      const target = {
+        ...updated[rowIdx],
+        doctor_name: card.doctorName,
+        doctor_id: card.doctorId || null,
+      };
+
+      if (colIdx === 0) {
+        target.hospital_item_name = String(newVal ?? '').trim();
+        target.sanbe_product_id = null;
+        target.is_ignored = false;
+        target.disable_fuzzy = false;
+      } else if (colIdx === 1) {
+        target.unit = parseExcelNumber(newVal);
+      } else if (colIdx === 3) {
+        const str = String(newVal ?? '').trim();
+        if (!str) {
+          target.sanbe_product_id = null;
+          target.disable_fuzzy = true;
+        } else {
+          const foundId = labelToProductId.get(str) || labelToProductId.get(normalizeName(str));
+          target.sanbe_product_id = foundId || null;
+          target.is_ignored = false;
+          target.disable_fuzzy = false;
+        }
+      } else if (colIdx === 4) {
+        target.custom_hna = newVal === '' || newVal === null ? null : parseExcelNumber(newVal);
+      }
+
+      updated[rowIdx] = target;
+    }
+
+    while (
+      updated.length > 0 &&
+      !updated[updated.length - 1].hospital_item_name &&
+      !updated[updated.length - 1].unit
+    ) {
+      updated.pop();
+    }
+
+    onReplaceDoctorRows(card, updated);
+  };
+
+  const handleAddRow = () => {
+    const existing = card.entries.map((e) => ({ ...e.row }));
+    existing.push({
+      hospital_item_name: '',
+      unit: 1,
+      doctor_name: card.doctorName,
+      doctor_id: card.doctorId || null,
+      sanbe_product_id: null,
+    });
+    onReplaceDoctorRows(card, existing);
+  };
+
+  const handleClearDoctor = () => {
+    onReplaceDoctorRows(card, []);
+    if (onNotify) onNotify(`Tabel input untuk ${card.doctorName} dibersihkan.`);
+  };
+
+  const gridHeight = Math.min(360, Math.max(230, tableData.length * 26 + 42));
+
+  return (
+    <div
+      className={`overflow-hidden rounded-xl border bg-white shadow-sm transition ${
+        card.mappedCount > 0
+          ? 'border-emerald-300 ring-1 ring-emerald-100'
+          : expanded
+          ? 'border-blue-300'
+          : 'border-slate-200 hover:border-slate-300'
+      }`}
+    >
+      {/* Header Kartu Dokter */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onToggleExpand}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggleExpand();
+          }
+        }}
+        className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 select-none ${
+          expanded ? 'border-b border-slate-200 bg-slate-50/90' : 'hover:bg-slate-50/70'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white text-slate-600 shadow-xs ring-1 ring-slate-200">
+            {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+          </span>
+
+          <span className="shrink-0 rounded-md bg-blue-50 px-2 py-0.5 font-mono text-xs font-bold text-blue-700 ring-1 ring-blue-200">
+            {card.seqCode || '001'}
+          </span>
+
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-xs font-bold text-slate-900 sm:text-sm">
+                {card.doctorName}
+              </span>
+              {card.specialty && (
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-600">
+                  {card.specialty}
+                </span>
+              )}
+              {!card.isRegistered && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-800">
+                  Belum Terdaftar di RS Ini
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+              NIO: {card.nioPreview || '-'}
+            </div>
+          </div>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center gap-2 text-xs"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {!card.isRegistered && (
+            <button
+              type="button"
+              onClick={() => onRegisterSingleDoctor(card)}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+            >
+              <UserPlus className="h-3 w-3" />
+              Daftarkan ke RS
+            </button>
+          )}
+
+          {card.unmappedCount > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200">
+              <AlertTriangle className="h-3 w-3" />
+              {card.unmappedCount} Belum Cocok
+            </span>
+          )}
+
+          {card.mappedCount > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {card.mappedCount} Obat · Rp {formatIdNumber(card.subtotal)}
+            </span>
+          ) : (
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
+              Kosong
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+              expanded
+                ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+            }`}
+          >
+            {expanded ? 'Tutup Tabel' : 'Isi Data'}
+          </button>
+        </div>
+      </div>
+
+      {/* Isi Handsontable Khusus Dokter Ini */}
+      {expanded && (
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-white px-4 py-2 text-[11px]">
+            <span className="text-slate-500">
+              Salin kolom <strong>Nama Obat &amp; Unit</strong> dari Excel lalu tekan{' '}
+              <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-semibold text-slate-700">
+                Ctrl+V
+              </kbd>{' '}
+              langsung di baris pertama tabel dokter ini.
+            </span>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {card.unmappedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onAutoSuggestDoctor(card)}
+                  className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Cocokkan Otomatis ({card.unmappedCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleAddRow}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-3 w-3" />
+                Tambah Baris
+              </button>
+              {card.entries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearDoctor}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1 font-medium text-rose-600 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Kosongkan
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="ht-wrapper">
+            <HotTable
+              ref={hotRef}
+              data={tableData}
+              colHeaders={[
+                'Nama Obat RS (Tempel di sini)',
+                'Unit',
+                'Status',
+                'Produk SANBE',
+                'HNA (Rp)',
+                'Value (Rp)',
+              ]}
+              columns={[
+                { type: 'text', width: 275 },
+                { type: 'numeric', numericFormat: { pattern: '0,0.##' }, width: 85 },
+                {
+                  type: 'text',
+                  readOnly: true,
+                  width: 120,
+                  renderer: (instance, td, row, col, prop, value) => {
+                    td.innerText = value || '';
+                    td.style.fontWeight = '600';
+                    td.style.textAlign = 'center';
+                    if (value === 'SANBE' || value === 'Dipilih Manual') {
+                      td.style.backgroundColor = '#ecfdf5';
+                      td.style.color = '#047857';
+                    } else if (value === 'Cocok Otomatis') {
+                      td.style.backgroundColor = '#ecfeff';
+                      td.style.color = '#0369a1';
+                    } else if (value === 'Belum Cocok') {
+                      td.style.backgroundColor = '#fffbeb';
+                      td.style.color = '#b45309';
+                    } else if (value === 'Non-SANBE' || value === 'Diabaikan') {
+                      td.style.backgroundColor = '#f1f5f9';
+                      td.style.color = '#64748b';
+                    } else {
+                      td.style.backgroundColor = '';
+                      td.style.color = '#64748b';
+                    }
+                    return td;
+                  },
+                },
+                {
+                  type: 'autocomplete',
+                  source: productLabels,
+                  strict: false,
+                  filter: true,
+                  visibleRows: 10,
+                  width: 310,
+                },
+                {
+                  type: 'numeric',
+                  numericFormat: { pattern: '0,0' },
+                  width: 110,
+                },
+                {
+                  type: 'numeric',
+                  readOnly: true,
+                  numericFormat: { pattern: '0,0' },
+                  width: 125,
+                },
+              ]}
+              rowHeaders={true}
+              width="100%"
+              height={gridHeight}
+              stretchH="all"
+              manualColumnResize={true}
+              contextMenu={true}
+              beforePaste={handleBeforePaste}
+              afterChange={handleAfterChange}
+              licenseKey="non-commercial-and-evaluation"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function HandsontableInputGrid({
   rawRows,
@@ -37,19 +447,29 @@ export default function HandsontableInputGrid({
   products,
   hospital,
   periodLabel,
+  nioParams,
   doctors,
   hospitalDoctors,
-  selectedDoctor,
-  onSelectedDoctorChange,
   onSaveMappings,
   onRegisterDoctorsToHospital,
-  onLoadSamplePdf,
+  onQuickAddDoctorToHospital,
   onNotify,
   savingMappings,
 }) {
-  const hotRef = useRef(null);
   const fileInputRef = useRef(null);
   const [excelBusy, setExcelBusy] = useState(false);
+  const [doctorSearch, setDoctorSearch] = useState('');
+  const [viewFilter, setViewFilter] = useState('all'); // all | filled
+  const [page, setPage] = useState(1);
+  const [expandedKeys, setExpandedKeys] = useState({});
+
+  const [addDocOpen, setAddDocOpen] = useState(false);
+  const [addDocForm, setAddDocForm] = useState({
+    full_name: '',
+    specialty: '',
+    doctor_seq_code: '',
+  });
+  const [addingDoc, setAddingDoc] = useState(false);
 
   const { productLabels, labelToProductId, idToLabel } = useMemo(() => {
     const labels = [];
@@ -65,34 +485,188 @@ export default function HandsontableInputGrid({
     return { productLabels: labels, labelToProductId: l2id, idToLabel: id2l };
   }, [products]);
 
-  // Daftar dokter unik yang terdeteksi dari paste + status mapping ke RS ini
-  const detectedDoctorInfo = useMemo(() => {
-    const seen = new Map();
-    for (const r of rawRows) {
-      const d = String(r.doctor_name || '').trim();
-      if (!d) continue;
-      const key = normalizeDoctorKey(d) || normalizeName(d);
-      if (!seen.has(key)) {
-        const res = resolveDoctorForHospital(d, hospital?.id, doctors, hospitalDoctors);
-        seen.set(key, {
-          rawName: d,
-          canonicalKey: res.canonicalKey || key,
-          status: res.doctorStatus,
-          doctor: res.doctor,
-          hospitalDoctor: res.hospitalDoctor,
+  const docById = useMemo(() => new Map((doctors || []).map((d) => [d.id, d])), [doctors]);
+
+  // Bangun daftar kartu dokter: semua dokter RS terpilih + dokter tambahan jika ada dari Import Excel
+  const doctorCards = useMemo(() => {
+    if (!hospital?.id) return [];
+
+    const cards = [];
+    const seenCardKeys = new Set();
+
+    const links = (hospitalDoctors || [])
+      .filter((hd) => hd.hospital_id === hospital.id && hd.is_active !== false)
+      .sort((a, b) => {
+        const seqCmp = String(a.doctor_seq_code || '999').localeCompare(
+          String(b.doctor_seq_code || '999')
+        );
+        if (seqCmp !== 0) return seqCmp;
+        return String(a.hospital_doctor_name || '').localeCompare(
+          String(b.hospital_doctor_name || ''),
+          'id'
+        );
+      });
+
+    for (const hd of links) {
+      const doc = docById.get(hd.doctor_id);
+      const canonicalKey =
+        doc?.normalized_key || normalizeDoctorKey(hd.hospital_doctor_name) || normalizeName(hd.hospital_doctor_name);
+      const cardKey = hd.doctor_id ? `id:${hd.doctor_id}` : `key:${canonicalKey}`;
+      if (seenCardKeys.has(cardKey)) continue;
+      seenCardKeys.add(cardKey);
+
+      const seqCode = hd.doctor_seq_code || '001';
+      cards.push({
+        cardKey,
+        doctorId: hd.doctor_id || null,
+        doctorName: hd.hospital_doctor_name || doc?.full_name || 'Dokter',
+        specialty: doc?.specialty || '',
+        seqCode,
+        canonicalKey,
+        isRegistered: true,
+        doctorStatus: 'mapped_to_hospital',
+        doctor: doc || null,
+        nioPreview: buildNioString({
+          hospitalCode: nioParams?.hospitalCode || hospital?.nio_hospital_code || '003R',
+          doctorSeqCode: seqCode,
+          teamCode: nioParams?.teamCode || hospital?.default_team_code || 'BF1',
+          staticCode: nioParams?.staticCode || 'A/10',
+          periodMonth: nioParams?.periodMonth,
+          periodYear: nioParams?.periodYear,
+        }),
+        entries: [],
+        mappedCount: 0,
+        unmappedCount: 0,
+        subtotal: 0,
+      });
+    }
+
+    const resolvedByIdx = new Map(resolvedRows.map((r) => [r.idx, r]));
+    const extraCardsMap = new Map();
+
+    rawRows.forEach((row, idx) => {
+      const res = resolvedByIdx.get(idx);
+      const matchedRegistered = cards.find((c) => rowBelongsToCard(row, res, c));
+      if (matchedRegistered) {
+        matchedRegistered.entries.push({ idx, row, res });
+        return;
+      }
+
+      const rawDocName = String(row.doctor_name || '').trim() || 'Dokter Tanpa Nama';
+      const docRes = resolveDoctorForHospital(rawDocName, hospital.id, doctors, hospitalDoctors);
+      const canKey = docRes.canonicalKey || normalizeDoctorKey(rawDocName) || normalizeName(rawDocName);
+      const extraKey = docRes.doctor?.id ? `id:${docRes.doctor.id}` : `key:${canKey}`;
+
+      if (!extraCardsMap.has(extraKey)) {
+        extraCardsMap.set(extraKey, {
+          cardKey: extraKey,
+          doctorId: docRes.doctor?.id || null,
+          doctorName: rawDocName,
+          specialty: docRes.doctor?.specialty || '',
+          seqCode: 'BARU',
+          canonicalKey: canKey,
+          isRegistered: false,
+          doctorStatus: docRes.doctorStatus,
+          doctor: docRes.doctor || null,
+          nioPreview: buildNioString({
+            hospitalCode: nioParams?.hospitalCode || hospital?.nio_hospital_code || '003R',
+            doctorSeqCode: '[Urut]',
+            teamCode: nioParams?.teamCode || hospital?.default_team_code || 'BF1',
+            staticCode: nioParams?.staticCode || 'A/10',
+            periodMonth: nioParams?.periodMonth,
+            periodYear: nioParams?.periodYear,
+          }),
+          entries: [],
+          mappedCount: 0,
+          unmappedCount: 0,
+          subtotal: 0,
         });
       }
-    }
-    const list = Array.from(seen.values()).sort((a, b) =>
-      a.rawName.localeCompare(b.rawName, 'id')
-    );
-    const unregistered = list.filter(
-      (d) => d.status === 'new_doctor' || d.status === 'exists_other_hospital'
-    );
-    return { list, unregistered };
-  }, [rawRows, hospital?.id, doctors, hospitalDoctors]);
+      extraCardsMap.get(extraKey).entries.push({ idx, row, res });
+    });
 
-  // Statistik baris hasil resolusi
+    const combined = [...Array.from(extraCardsMap.values()), ...cards];
+
+    for (const c of combined) {
+      let mappedCount = 0;
+      let unmappedCount = 0;
+      let subtotal = 0;
+      for (const { res } of c.entries) {
+        if (!res || res.status === 'empty') continue;
+        if (res.status === 'mapped') {
+          mappedCount += 1;
+          subtotal += Number(res.subtotal || 0);
+        } else if (res.status === 'unmapped') {
+          unmappedCount += 1;
+        }
+      }
+      c.mappedCount = mappedCount;
+      c.unmappedCount = unmappedCount;
+      c.subtotal = subtotal;
+    }
+
+    return combined;
+  }, [
+    hospital?.id,
+    hospital?.nio_hospital_code,
+    hospital?.default_team_code,
+    hospitalDoctors,
+    docById,
+    rawRows,
+    resolvedRows,
+    doctors,
+    nioParams,
+  ]);
+
+  const filledCount = useMemo(
+    () => doctorCards.filter((c) => c.entries.length > 0).length,
+    [doctorCards]
+  );
+
+  // Reset filter, page, dan default buka kartu saat rumah sakit berganti
+  useEffect(() => {
+    setDoctorSearch('');
+    const filled = doctorCards.filter((c) => c.entries.length > 0);
+    setViewFilter(doctorCards.length > 5 && filled.length > 0 ? 'filled' : 'all');
+    setPage(1);
+    setExpandedKeys((prev) => {
+      const next = {};
+      if (doctorCards.length <= 5) {
+        for (const c of doctorCards) next[c.cardKey] = true;
+      } else if (filled.length > 0) {
+        for (const c of filled) next[c.cardKey] = true;
+      } else if (doctorCards[0]) {
+        next[doctorCards[0].cardKey] = true;
+      }
+      return Object.keys(next).length > 0 ? next : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hospital?.id]);
+
+  // Pastikan setiap dokter yang tiba-tiba terisi otomatis terbuka; jika semua kosong kembali ke 'all'
+  useEffect(() => {
+    const filled = doctorCards.filter((c) => c.entries.length > 0);
+    if (filled.length === 0 && viewFilter === 'filled') {
+      setViewFilter('all');
+      setPage(1);
+      return;
+    }
+    if (filled.length > 0) {
+      setExpandedKeys((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const c of filled) {
+          if (!next[c.cardKey]) {
+            next[c.cardKey] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [doctorCards, viewFilter]);
+
+  // Statistik global obat di RS ini
   const stats = useMemo(() => {
     let mapped = 0;
     let fuzzyMatched = 0;
@@ -138,124 +712,66 @@ export default function HandsontableInputGrid({
     };
   }, [resolvedRows]);
 
-  const tableData = useMemo(() => {
-    const resolvedByIdx = new Map(resolvedRows.map((r) => [r.idx, r]));
-    const rows = rawRows.map((row, idx) => {
-      const res = resolvedByIdx.get(idx);
-      const pid = res?.sanbe_product_id || row.sanbe_product_id || null;
-      let statusLabel = '';
-      if (res?.status === 'mapped') {
-        if (res.match_source === 'fuzzy') statusLabel = `Fuzzy ${res.fuzzy_score}%`;
-        else if (res.is_saved_mapping) statusLabel = 'SANBE (OK)';
-        else statusLabel = 'SANBE (Manual)';
-      } else if (res?.status === 'excluded_tag') statusLabel = 'Filter Tag';
-      else if (res?.status === 'ignored') statusLabel = 'Diabaikan';
-      else if (res?.status === 'non_sanbe') statusLabel = 'Non-SANBE';
-      else if (res?.status === 'filtered_doctor') statusLabel = 'Dokter Lain';
-      else if (res?.status === 'unmapped') statusLabel = 'Perlu Mapping';
-
-      return [
-        row.hospital_item_name || '',
-        row.unit ?? '',
-        row.doctor_name || '',
-        statusLabel,
-        pid ? idToLabel.get(pid) || '' : '',
-        res?.hna ? res.hna : '',
-        res?.status === 'mapped' ? res.subtotal : '',
-      ];
+  const filteredCards = useMemo(() => {
+    const q = normalizeName(doctorSearch);
+    return doctorCards.filter((c) => {
+      if (viewFilter === 'filled' && c.entries.length === 0) return false;
+      if (!q) return true;
+      return (
+        normalizeName(c.doctorName).includes(q) ||
+        normalizeName(c.seqCode).includes(q) ||
+        normalizeName(c.specialty).includes(q) ||
+        normalizeName(c.nioPreview).includes(q)
+      );
     });
+  }, [doctorCards, doctorSearch, viewFilter]);
 
-    while (rows.length < MIN_ROWS) {
-      rows.push(['', '', '', '', '', '', '']);
-    }
-    return rows;
-  }, [rawRows, resolvedRows, idToLabel]);
+  const totalPages = Math.max(1, Math.ceil(filteredCards.length / CARDS_PER_PAGE));
+  const safePage = Math.min(page, totalPages);
+  const pagedCards = useMemo(() => {
+    const start = (safePage - 1) * CARDS_PER_PAGE;
+    return filteredCards.slice(start, start + CARDS_PER_PAGE);
+  }, [filteredCards, safePage]);
 
-  const handleBeforePaste = (data, coords) => {
-    if (!data || data.length === 0) return;
-    const maxCols = Math.max(...data.map((r) => r.length));
-    const startCol = coords?.[0]?.startCol ?? 0;
+  const handleReplaceDoctorRows = (card, nextDocRows, detectedFormat) => {
+    const idxToRemove = new Set(card.entries.map((e) => e.idx));
+    const otherRows = rawRows.filter((_, idx) => !idxToRemove.has(idx));
+    const stamped = nextDocRows.map((r) => ({
+      ...r,
+      doctor_name: card.doctorName,
+      doctor_id: card.doctorId || r.doctor_id || null,
+    }));
+    onRawRowsChange([...otherRows, ...stamped], detectedFormat);
+  };
 
-    if (maxCols >= 2 && startCol === 0) {
-      const { rows: parsed, detectedFormat } = parsePastedMatrix(data, selectedDoctor);
-      if (parsed.length > 0) {
-        const startRow = coords?.[0]?.startRow ?? 0;
-        const existingNonEmpty = rawRows.filter(
-          (r) => String(r.hospital_item_name || '').trim() !== ''
-        );
-
-        const nextRows =
-          startRow === 0 || existingNonEmpty.length === 0
-            ? parsed
-            : [...existingNonEmpty, ...parsed];
-
-        onRawRowsChange(nextRows, detectedFormat);
-
-        const docs = Array.from(new Set(parsed.map((p) => p.doctor_name).filter(Boolean)));
-        if (docs.length === 1 && !selectedDoctor) {
-          onSelectedDoctorChange(docs[0]);
-        }
-        return false;
-      }
+  const handleRouteMultiDoctorRows = (parsedRows, detectedFormat) => {
+    onRawRowsChange(parsedRows, detectedFormat);
+    setViewFilter('filled');
+    setPage(1);
+    if (onNotify) {
+      onNotify(`Data banyak dokter dari Excel dimuat & dipisahkan ke kartu dokter masing-masing!`);
     }
   };
 
-  const handleAfterChange = (changes, source) => {
-    if (!changes || source === 'loadData') return;
-    const updated = [...rawRows];
-
-    for (const [rowIdx, colIdx, oldVal, newVal] of changes) {
-      if (oldVal === newVal) continue;
-      while (updated.length <= rowIdx) {
-        updated.push({
-          hospital_item_name: '',
-          unit: 0,
-          doctor_name: selectedDoctor || '',
-          supplier: '',
-          sanbe_product_id: null,
-        });
+  const handleAutoSuggestDoctor = (card) => {
+    const idxSet = new Set(card.entries.map((e) => e.idx));
+    const nextRows = rawRows.map((row, idx) => {
+      if (!idxSet.has(idx)) return row;
+      if (!row.hospital_item_name || row.sanbe_product_id || row.is_ignored) return row;
+      const { product, confidence } = suggestSanbeProduct(
+        row.hospital_item_name,
+        products,
+        row.supplier
+      );
+      if (product && (confidence === 'high' || confidence === 'medium')) {
+        return { ...row, sanbe_product_id: product.id };
       }
-      const target = { ...updated[rowIdx] };
-
-      if (colIdx === 0) {
-        target.hospital_item_name = String(newVal ?? '').trim();
-        target.sanbe_product_id = null;
-        target.is_ignored = false;
-        target.disable_fuzzy = false;
-      } else if (colIdx === 1) {
-        target.unit = parseExcelNumber(newVal);
-      } else if (colIdx === 2) {
-        target.doctor_name = String(newVal ?? '').trim();
-      } else if (colIdx === 4) {
-        const str = String(newVal ?? '').trim();
-        if (!str) {
-          target.sanbe_product_id = null;
-          target.disable_fuzzy = true;
-        } else {
-          const foundId = labelToProductId.get(str) || labelToProductId.get(normalizeName(str));
-          target.sanbe_product_id = foundId || null;
-          target.is_ignored = false;
-          target.disable_fuzzy = false;
-        }
-      } else if (colIdx === 5) {
-        target.custom_hna = newVal === '' || newVal === null ? null : parseExcelNumber(newVal);
-      }
-
-      updated[rowIdx] = target;
-    }
-
-    while (
-      updated.length > 0 &&
-      !updated[updated.length - 1].hospital_item_name &&
-      !updated[updated.length - 1].unit
-    ) {
-      updated.pop();
-    }
-
-    onRawRowsChange(updated);
+      return row;
+    });
+    onRawRowsChange(nextRows);
   };
 
-  const handleAutoSuggest = () => {
+  const handleAutoSuggestAll = () => {
     const nextRows = rawRows.map((row) => {
       if (!row.hospital_item_name || row.sanbe_product_id || row.is_ignored) return row;
       const { product, confidence } = suggestSanbeProduct(
@@ -279,7 +795,7 @@ export default function HandsontableInputGrid({
         hospital_item_name: r.hospital_item_name,
         sanbe_product_id: r.sanbe_product_id,
         is_ignored: false,
-        notes: 'Disimpan dari input Handsontable',
+        notes: 'Disimpan dari tabel input',
       }))
     );
   };
@@ -292,26 +808,45 @@ export default function HandsontableInputGrid({
         hospital_item_name: r.hospital_item_name,
         sanbe_product_id: null,
         is_ignored: true,
-        notes: 'Ditandai Non-SANBE dari input Handsontable',
+        notes: 'Ditandai Non-SANBE dari tabel input',
       }))
     );
   };
 
-  const handleAddBlankRow = () => {
-    onRawRowsChange([
-      ...rawRows,
+  const handleClearAll = () => {
+    onRawRowsChange([]);
+    setViewFilter('all');
+  };
+
+  const handleRegisterSingleDoctor = async (card) => {
+    if (!onRegisterDoctorsToHospital) return;
+    await onRegisterDoctorsToHospital([
       {
-        hospital_item_name: '',
-        unit: 1,
-        doctor_name: selectedDoctor || '',
-        sanbe_product_id: null,
+        rawName: card.doctorName,
+        canonicalKey: card.canonicalKey,
+        doctor: card.doctor,
       },
     ]);
   };
 
-  const handleClearGrid = () => {
-    onRawRowsChange([]);
-    onSelectedDoctorChange('');
+  const handleSubmitQuickAddDoctor = async (e) => {
+    e.preventDefault();
+    if (!addDocForm.full_name.trim() || !onQuickAddDoctorToHospital) return;
+    setAddingDoc(true);
+    try {
+      const res = await onQuickAddDoctorToHospital(addDocForm);
+      if (res?.doctor?.id) {
+        const newKey = `id:${res.doctor.id}`;
+        setExpandedKeys((prev) => ({ ...prev, [newKey]: true }));
+      }
+      setAddDocOpen(false);
+      setAddDocForm({ full_name: '', specialty: '', doctor_seq_code: '' });
+      setDoctorSearch(addDocForm.full_name.trim());
+      setViewFilter('all');
+      setPage(1);
+    } finally {
+      setAddingDoc(false);
+    }
   };
 
   const handleExportExcelTemplate = async () => {
@@ -350,7 +885,10 @@ export default function HandsontableInputGrid({
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     if (ext === 'xls') {
       if (onNotify) {
-        onNotify('Format .xls lama tidak didukung langsung — silakan Save As .xlsx atau copy-paste baris dari Excel.', 'error');
+        onNotify(
+          'Format .xls lama tidak didukung langsung — silakan Save As .xlsx atau tempel baris langsung dari Excel.',
+          'error'
+        );
       }
       return;
     }
@@ -365,12 +903,12 @@ export default function HandsontableInputGrid({
           .split(/\r?\n/)
           .filter((line) => line.trim() !== '')
           .map((line) => line.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
-        result = parsePastedMatrix(matrix, selectedDoctor);
+        result = parsePastedMatrix(matrix, '');
       } else {
         const buf = await file.arrayBuffer();
         result = await parseInputExcelFile(buf, {
           products,
-          fallbackDoctor: selectedDoctor,
+          fallbackDoctor: '',
         });
       }
 
@@ -380,10 +918,8 @@ export default function HandsontableInputGrid({
       }
 
       onRawRowsChange(result.rows, result.detectedFormat || 'excel_import');
-      const docs = Array.from(new Set(result.rows.map((p) => p.doctor_name).filter(Boolean)));
-      if (docs.length === 1 && !selectedDoctor) {
-        onSelectedDoctorChange(docs[0]);
-      }
+      setViewFilter('filled');
+      setPage(1);
     } catch (err) {
       if (onNotify) onNotify(`Gagal membaca file Excel: ${err.message}`, 'error');
     } finally {
@@ -391,8 +927,21 @@ export default function HandsontableInputGrid({
     }
   };
 
+  const toggleAllVisibleExpanded = (expand) => {
+    setExpandedKeys((prev) => {
+      const next = { ...prev };
+      for (const c of pagedCards) {
+        next[c.cardKey] = expand;
+      }
+      return next;
+    });
+  };
+
+  const anyPageCollapsed = pagedCards.some((c) => !expandedKeys[c.cardKey]);
+
   return (
     <div className="space-y-4">
+      {/* Banner Utama Langkah 1 */}
       <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-3">
@@ -401,10 +950,10 @@ export default function HandsontableInputGrid({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Input Data Penjualan via Copy-Paste / Excel (Handsontable)
+                Input Data Penjualan per Dokter — {hospital?.name}
               </h3>
               <p className="mt-0.5 text-xs text-slate-600">
-                Copy baris dari Excel (<kbd className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold">Ctrl+V</kbd>) atau <strong>Export Excel → isi offline → Import Excel (.xlsx)</strong>. Otomatis mencocokkan nama obat via <strong>Fuzzy Matching</strong> dan mendukung banyak dokter sekaligus.
+                Menampilkan khusus <strong>{doctorCards.length} dokter</strong> yang praktik di rumah sakit ini dengan tabel terpisah per dokter. Buka dokter yang ingin direkap lalu tempel data dari Excel (<kbd className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10.5px] font-semibold">Ctrl+V</kbd>) atau gunakan <strong>Import Excel</strong>.
               </p>
             </div>
           </div>
@@ -437,117 +986,45 @@ export default function HandsontableInputGrid({
             </button>
             <button
               type="button"
-              onClick={onLoadSamplePdf}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
+              onClick={() => {
+                setAddDocForm({
+                  full_name: '',
+                  specialty: '',
+                  doctor_seq_code: String(doctorCards.length + 1).padStart(3, '0'),
+                });
+                setAddDocOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              Muat Contoh PDF 10.26
+              <UserPlus className="h-3.5 w-3.5" />
+              Tambah Dokter RS
             </button>
-            <button
-              type="button"
-              onClick={handleAddBlankRow}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Baris
-            </button>
-            <button
-              type="button"
-              onClick={handleClearGrid}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Bersihkan Tabel
-            </button>
+            {rawRows.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearAll}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Bersihkan Semua
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Ringkasan Dokter & Status Mapping (hanya tampil jika ada data/dokter hasil paste/import) */}
-      {(detectedDoctorInfo.list.length > 0 || rawRows.length > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-          <div className="flex flex-wrap items-center gap-3">
-            {detectedDoctorInfo.list.length > 0 && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-600">
-                  Filter Dokter ({detectedDoctorInfo.list.length}):
-                </span>
-                <SearchableSelect
-                  className="w-64"
-                  compact={true}
-                  value={selectedDoctor}
-                  onChange={(val) => onSelectedDoctorChange(val)}
-                  placeholder={`Semua Dokter (${detectedDoctorInfo.list.length} Dokter)`}
-                  emptyOptionLabel={`Semua Dokter (${detectedDoctorInfo.list.length} Dokter)`}
-                  searchPlaceholder="Cari dokter hasil input..."
-                  pageSize={15}
-                  allowClear={true}
-                  options={detectedDoctorInfo.list.map((d) => ({
-                    value: d.rawName,
-                    label: d.rawName,
-                    badge: d.status === 'mapped_to_hospital' ? 'Terdaftar RS' : 'Baru',
-                  }))}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              {stats.mapped} SANBE
-            </span>
-            {stats.fuzzyMatched > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-1 font-medium text-sky-700">
-                <Sparkles className="h-3.5 w-3.5" />
-                {stats.fuzzyMatched} Auto-Fuzzy
-              </span>
-            )}
-            {stats.unmapped > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 font-medium text-amber-700">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                {stats.unmapped} Obat Belum Dipetakan
-              </span>
-            )}
-            {stats.nonSanbe + stats.ignored > 0 && (
-              <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-600">
-                {stats.nonSanbe + stats.ignored} Non-SANBE/Diabaikan
-              </span>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Banner Dokter Belum Terdaftar di Mapping RS Ini */}
-      {detectedDoctorInfo.unregistered.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3">
-          <div className="text-xs text-indigo-900">
-            Ditemukan <strong>{detectedDoctorInfo.unregistered.length}</strong> dokter di hasil paste yang belum masuk daftar dokter praktik di{' '}
-            <strong>{hospital?.name}</strong> (sebagian mungkin sudah ada di Master Dokter dari RS lain).
-          </div>
-          <button
-            type="button"
-            onClick={() => onRegisterDoctorsToHospital(detectedDoctorInfo.unregistered)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            Daftarkan {detectedDoctorInfo.unregistered.length} Dokter ke {hospital?.name}
-          </button>
-        </div>
-      )}
-
-      {/* Action Bar Mapping Obat */}
+      {/* Action Bar Global Penyesuaian Obat RS */}
       {(stats.unmapped > 0 || stats.pendingToSave.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
           <div className="text-xs text-amber-900">
             {stats.unmapped > 0 ? (
               <span>
-                Ada <strong>{stats.unmappedUnique.length}</strong> nama obat unik RS belum terpetakan di{' '}
-                <strong>{hospital?.name}</strong>. Pilih pada kolom <em>Master Obat SANBE</em> atau jalankan auto-saran.
+                Ada <strong>{stats.unmappedUnique.length}</strong> nama obat RS belum cocok di{' '}
+                <strong>{hospital?.name}</strong>. Pilih pada kolom <em>Produk SANBE</em> di tabel atau klik Cocokkan Otomatis.
               </span>
             ) : (
               <span>
-                Ada <strong>{stats.pendingToSave.length}</strong> mapping obat baru yang siap disimpan permanen untuk{' '}
+                Ada <strong>{stats.pendingToSave.length}</strong> penyesuaian nama obat baru yang siap disimpan agar otomatis dikenali di{' '}
                 <strong>{hospital?.name}</strong>.
               </span>
             )}
@@ -557,11 +1034,11 @@ export default function HandsontableInputGrid({
               <>
                 <button
                   type="button"
-                  onClick={handleAutoSuggest}
+                  onClick={handleAutoSuggestAll}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  Auto-Saran Mapping
+                  Cocokkan Otomatis Semua
                 </button>
                 <button
                   type="button"
@@ -584,89 +1061,247 @@ export default function HandsontableInputGrid({
                 <Save className="h-3.5 w-3.5" />
                 {savingMappings
                   ? 'Menyimpan...'
-                  : `Simpan ${stats.pendingToSave.length} Mapping ke RS`}
+                  : `Simpan ${stats.pendingToSave.length} Nama Obat RS`}
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Grid Handsontable */}
-      <div className="ht-wrapper overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <HotTable
-          ref={hotRef}
-          data={tableData}
-          colHeaders={[
-            'Nama Item RS (Paste di sini)',
-            'Unit',
-            'Dokter',
-            'Status',
-            'Master Obat SANBE (Mapping)',
-            'HNA (Rp)',
-            'Value (Rp)',
-          ]}
-          columns={[
-            { type: 'text', width: 270 },
-            { type: 'numeric', numericFormat: { pattern: '0,0.##' }, width: 85 },
-            { type: 'text', width: 215 },
-            {
-              type: 'text',
-              readOnly: true,
-              width: 125,
-              renderer: (instance, td, row, col, prop, value) => {
-                td.innerText = value || '';
-                td.style.fontWeight = '600';
-                td.style.textAlign = 'center';
-                if (value === 'SANBE (OK)' || value === 'SANBE (Manual)') {
-                  td.style.backgroundColor = '#ecfdf5';
-                  td.style.color = '#047857';
-                } else if (String(value || '').startsWith('Fuzzy ')) {
-                  td.style.backgroundColor = '#ecfeff';
-                  td.style.color = '#0369a1';
-                } else if (value === 'Perlu Mapping') {
-                  td.style.backgroundColor = '#fffbeb';
-                  td.style.color = '#b45309';
-                } else if (value === 'Non-SANBE' || value === 'Diabaikan') {
-                  td.style.backgroundColor = '#f1f5f9';
-                  td.style.color = '#64748b';
-                } else {
-                  td.style.backgroundColor = '';
-                  td.style.color = '#64748b';
-                }
-                return td;
-              },
-            },
-            {
-              type: 'autocomplete',
-              source: productLabels,
-              strict: false,
-              filter: true,
-              visibleRows: 10,
-              width: 300,
-            },
-            {
-              type: 'numeric',
-              numericFormat: { pattern: '0,0' },
-              width: 110,
-            },
-            {
-              type: 'numeric',
-              readOnly: true,
-              numericFormat: { pattern: '0,0' },
-              width: 125,
-            },
-          ]}
-          rowHeaders={true}
-          width="100%"
-          height={430}
-          stretchH="all"
-          manualColumnResize={true}
-          contextMenu={true}
-          beforePaste={handleBeforePaste}
-          afterChange={handleAfterChange}
-          licenseKey="non-commercial-and-evaluation"
-        />
+      {/* Bar Pencarian & Filter Dokter RS */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setViewFilter('all');
+                setPage(1);
+              }}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                viewFilter === 'all'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Semua Dokter RS ({doctorCards.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewFilter('filled');
+                setPage(1);
+              }}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                viewFilter === 'filled'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sudah Diisi ({filledCount})
+            </button>
+          </div>
+
+          <div className="relative min-w-[240px]">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={doctorSearch}
+              onChange={(e) => {
+                setDoctorSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Cari nama dokter / kode urut di RS ini..."
+              className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {stats.mapped > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {stats.mapped} Produk SANBE
+            </span>
+          )}
+          {stats.fuzzyMatched > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-1 font-medium text-sky-700">
+              <Sparkles className="h-3.5 w-3.5" />
+              {stats.fuzzyMatched} Cocok Otomatis
+            </span>
+          )}
+          {pagedCards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => toggleAllVisibleExpanded(anyPageCollapsed)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              {anyPageCollapsed ? (
+                <>
+                  <ChevronsDown className="h-3.5 w-3.5" />
+                  Buka Semua ({pagedCards.length})
+                </>
+              ) : (
+                <>
+                  <ChevronsUp className="h-3.5 w-3.5" />
+                  Tutup Semua
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Daftar Kartu Handsontable Terpisah Per Dokter */}
+      {pagedCards.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+          <Stethoscope className="mx-auto h-9 w-9 text-slate-400" />
+          <h4 className="mt-2 text-sm font-semibold text-slate-800">
+            {doctorCards.length === 0
+              ? `Belum ada dokter terdaftar di ${hospital?.name}`
+              : viewFilter === 'filled'
+              ? 'Belum ada dokter yang diisi datanya'
+              : 'Tidak ada dokter yang cocok dengan pencarian'}
+          </h4>
+          <p className="mt-1 text-xs text-slate-500">
+            {doctorCards.length === 0
+              ? 'Klik tombol "Tambah Dokter RS" di atas untuk menambahkan dokter ke rumah sakit ini.'
+              : viewFilter === 'filled'
+              ? 'Pindah ke tab "Semua Dokter RS" lalu buka salah satu dokter untuk mulai mengisi data.'
+              : 'Coba ubah kata kunci pencarian atau kosongkan kotak cari.'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {pagedCards.map((card) => (
+            <DoctorHandsontableCard
+              key={card.cardKey}
+              card={card}
+              expanded={Boolean(expandedKeys[card.cardKey])}
+              onToggleExpand={() =>
+                setExpandedKeys((prev) => ({
+                  ...prev,
+                  [card.cardKey]: !prev[card.cardKey],
+                }))
+              }
+              productLabels={productLabels}
+              labelToProductId={labelToProductId}
+              idToLabel={idToLabel}
+              onReplaceDoctorRows={handleReplaceDoctorRows}
+              onRouteMultiDoctorRows={handleRouteMultiDoctorRows}
+              onRegisterSingleDoctor={handleRegisterSingleDoctor}
+              onAutoSuggestDoctor={handleAutoSuggestDoctor}
+              onNotify={onNotify}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Pagination Dokter RS */}
+      {filteredCards.length > CARDS_PER_PAGE && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-sm">
+          <span>
+            Menampilkan {(safePage - 1) * CARDS_PER_PAGE + 1}–
+            {Math.min(safePage * CARDS_PER_PAGE, filteredCards.length)} dari{' '}
+            {filteredCards.length} dokter di {hospital?.name}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Sebelumnya
+            </button>
+            <span className="px-2 font-semibold">
+              Hal {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+            >
+              Berikutnya
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Tambah Dokter Cepat ke RS Terpilih */}
+      <CrudModal
+        open={addDocOpen}
+        onClose={() => setAddDocOpen(false)}
+        title={`Tambah Dokter ke ${hospital?.name || 'RS'}`}
+        subtitle="Tambahkan dokter baru agar langsung muncul sebagai tabel input di rumah sakit ini."
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleSubmitQuickAddDoctor} className="space-y-3.5">
+          <div>
+            <label className="block text-[11px] font-semibold uppercase text-slate-600">
+              Nama Lengkap Dokter
+            </label>
+            <input
+              type="text"
+              required
+              value={addDocForm.full_name}
+              onChange={(e) => setAddDocForm({ ...addDocForm, full_name: e.target.value })}
+              placeholder="Mis. Sindy Atmadja., dr. M.Ked(Ped), Sp.A"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase text-slate-600">
+                Spesialisasi (Opsional)
+              </label>
+              <input
+                type="text"
+                value={addDocForm.specialty}
+                onChange={(e) => setAddDocForm({ ...addDocForm, specialty: e.target.value })}
+                placeholder="Mis. Sp.A / Sp.PD"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase text-slate-600">
+                Kode Urut (3 digit)
+              </label>
+              <input
+                type="text"
+                value={addDocForm.doctor_seq_code}
+                onChange={(e) =>
+                  setAddDocForm({ ...addDocForm, doctor_seq_code: e.target.value.toUpperCase() })
+                }
+                placeholder="031"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs font-bold text-blue-700 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={() => setAddDocOpen(false)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={addingDoc}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              {addingDoc ? 'Menyimpan...' : 'Simpan & Buka Tabel'}
+            </button>
+          </div>
+        </form>
+      </CrudModal>
     </div>
   );
 }

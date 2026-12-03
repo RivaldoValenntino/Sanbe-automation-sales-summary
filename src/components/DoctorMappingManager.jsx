@@ -432,17 +432,17 @@ export default function DoctorMappingManager({
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h2 className="text-base font-bold text-slate-900">
-            Mapping Rumah Sakit ↔ Dokter Praktik
+            Daftar Rumah Sakit &amp; Dokter Praktik
           </h2>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full bg-blue-50 px-2.5 py-0.5 font-semibold text-blue-700">
               {doctors.length} Dokter
             </span>
             <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700">
-              {multiHospitalCount} Multi-RS
+              {multiHospitalCount} Praktik di &ge; 2 RS
             </span>
             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700">
-              {hospitalDoctors.length} Relasi ({hospitals.length} Outlet)
+              {hospitalDoctors.length} Penugasan ({hospitals.length} Rumah Sakit)
             </span>
           </div>
         </div>
@@ -455,7 +455,7 @@ export default function DoctorMappingManager({
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
             >
               <Link2 className="h-3.5 w-3.5" />
-              Hubungkan Dokter Master ke RS
+              Tambahkan Dokter ke RS Ini
             </button>
           )}
           <button
@@ -500,7 +500,7 @@ export default function DoctorMappingManager({
             }`}
           >
             <Stethoscope className="h-3.5 w-3.5" />
-            Semua Dokter (Multi-RS)
+            Semua Dokter
           </button>
         </div>
 
@@ -539,7 +539,7 @@ export default function DoctorMappingManager({
               }}
               className="rounded border-slate-300 text-blue-600"
             />
-            Multi-RS (&ge; 2 RS)
+            Praktik di &ge; 2 RS
           </label>
 
           <div className="relative min-w-[230px]">
@@ -569,10 +569,10 @@ export default function DoctorMappingManager({
                   <th className="px-3 py-2.5 text-left font-semibold">
                     Nama Dokter di {selectedHospital?.name}
                   </th>
-                  <th className="px-3 py-2.5 text-left font-semibold">Master Dokter</th>
+                  <th className="px-3 py-2.5 text-left font-semibold">Nama Resmi Dokter</th>
                   <th className="px-3 py-2.5 text-center font-semibold">Urut</th>
                   <th className="px-3 py-2.5 text-center font-semibold">Praktik</th>
-                  <th className="px-3 py-2.5 text-left font-semibold">Template NIO</th>
+                  <th className="px-3 py-2.5 text-left font-semibold">Format NIO</th>
                   <th className="px-3 py-2.5 text-center font-semibold">Aksi</th>
                 </tr>
               </thead>
@@ -680,7 +680,7 @@ export default function DoctorMappingManager({
                         <td className="px-3 py-2">
                           <div className="flex flex-wrap gap-1">
                             {doc.links.length === 0 ? (
-                              <span className="text-[11px] text-slate-400">Belum di-assign ke RS</span>
+                              <span className="text-[11px] text-slate-400">Belum terdaftar di RS mana pun</span>
                             ) : (
                               doc.links.map((l) => {
                                 const h = hospitalById.get(l.hospital_id);
@@ -799,7 +799,7 @@ export default function DoctorMappingManager({
             </div>
             <div>
               <label className="block text-[11px] font-semibold uppercase text-slate-600">
-                Kode NIO Default (Opsional)
+                Kode NIO Bawaan (Opsional)
               </label>
               <input
                 type="text"
@@ -849,14 +849,14 @@ export default function DoctorMappingManager({
       <CrudModal
         open={assignModalOpen}
         onClose={() => setAssignModalOpen(false)}
-        title={`Hubungkan Dokter ke ${selectedHospital?.name || 'RS'}`}
-        subtitle="Pilih dokter yang sudah ada di Master Dokter untuk ditambahkan ke RS ini."
+        title={`Tambahkan Dokter ke ${selectedHospital?.name || 'RS'}`}
+        subtitle="Pilih dokter yang sudah terdaftar untuk ditambahkan ke rumah sakit ini."
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={handleSaveAssignModal} className="space-y-3">
           <div>
             <label className="block text-[11px] font-semibold uppercase text-slate-600">
-              Pilih Dokter dari Master ({unassignedDoctors.length} tersedia)
+              Pilih Dokter ({unassignedDoctors.length} tersedia)
             </label>
             <SearchableSelect
               className="mt-1"
@@ -890,7 +890,7 @@ export default function DoctorMappingManager({
               onChange={(e) =>
                 setAssignForm({ ...assignForm, hospital_doctor_name: e.target.value })
               }
-              placeholder="Otomatis mengikuti Master Dokter bila dikosongkan"
+              placeholder="Otomatis mengikuti nama resmi dokter bila dikosongkan"
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
             />
           </div>
@@ -917,7 +917,7 @@ export default function DoctorMappingManager({
             </div>
             <div className="col-span-2">
               <label className="block text-[11px] font-semibold uppercase text-slate-600">
-                Template NIO di RS Ini
+                Format NIO di RS Ini
               </label>
               <input
                 type="text"
@@ -956,7 +956,7 @@ export default function DoctorMappingManager({
         title="Edit Kode Urut & NIO Dokter di RS"
         subtitle={
           linkModalItem
-            ? `${selectedHospital?.name || ''} · Master: ${linkModalItem.doctor?.full_name || ''}`
+            ? `${selectedHospital?.name || ''} · Dokter: ${linkModalItem.doctor?.full_name || ''}`
             : ''
         }
         maxWidthClass="max-w-lg"
@@ -999,7 +999,7 @@ export default function DoctorMappingManager({
             </div>
             <div className="col-span-2">
               <label className="block text-[11px] font-semibold uppercase text-slate-600">
-                Prefix / Template NIO
+                Format NIO
               </label>
               <input
                 type="text"

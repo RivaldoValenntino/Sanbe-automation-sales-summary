@@ -1,0 +1,45 @@
+@import "handsontable/dist/handsontable.full.min.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+}
+
+/* Pastikan tabel Handsontable tidak bentrok dengan Tailwind reset */
+.ht-wrapper .handsontable table {
+  border-collapse: separate;
+}
+
+.ht-wrapper .handsontable th {
+  background-color: #f1f5f9;
+  color: #1e293b;
+  font-weight: 600;
+  font-size: 12px;
+  border-color: #cbd5e1;
+}
+
+.ht-wrapper .handsontable td {
+  font-size: 12.5px;
+  vertical-align: middle;
+}
+
+.ht-wrapper .handsontable .htDimmed {
+  color: #475569;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+}

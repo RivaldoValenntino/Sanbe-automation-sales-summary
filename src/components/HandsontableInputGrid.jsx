@@ -20,6 +20,10 @@ import {
   Stethoscope,
   ChevronsDown,
   ChevronsUp,
+  ListChecks,
+  RotateCcw,
+  Loader2,
+  X,
 } from 'lucide-react';
 import {
   buildNioString,
@@ -28,6 +32,7 @@ import {
   normalizeName,
   parseExcelNumber,
   parsePastedMatrix,
+  stripVariantTags,
   suggestSanbeProduct,
 } from '../lib/pasteParser.js';
 import { generateInputGridExcel, parseInputExcelFile } from '../lib/excelGenerator.js';
@@ -38,6 +43,16 @@ registerAllModules();
 
 const MIN_ROWS_PER_DOCTOR = 8;
 const CARDS_PER_PAGE = 6;
+
+function waitForAnimationFrame() {
+  return new Promise((resolve) => {
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
 
 function rowBelongsToCard(row, res, card) {
   if (!row) return false;
@@ -60,12 +75,24 @@ function DoctorHandsontableCard({
   labelToProductId,
   idToLabel,
   onReplaceDoctorRows,
-  onRouteMultiDoctorRows,
   onRegisterSingleDoctor,
   onAutoSuggestDoctor,
+  onRemoveIndices,
+  onRemoveAllUnmappedDoctor,
+  onRemoveAllIgnoredDoctor,
+  onOpenElimModal,
+  onProgressivePaste,
+  pasteProgress,
+  onCancelPaste,
   onNotify,
 }) {
   const hotRef = useRef(null);
+  const [minRows, setMinRows] = useState(MIN_ROWS_PER_DOCTOR);
+  const [selectedRange, setSelectedRange] = useState(null);
+
+  useEffect(() => {
+    setSelectedRange(null);
+  }, [card.entries.length]);
 
   const tableData = useMemo(() => {
     const rows = card.entries.map(({ row, res }) => {
@@ -80,9 +107,15 @@ function DoctorHandsontableCard({
       else if (res?.status === 'non_sanbe') statusLabel = 'Non-SANBE';
       else if (res?.status === 'unmapped') statusLabel = 'Belum Cocok';
 
+      const hasUnitVal =
+        row.unit !== '' &&
+        row.unit !== null &&
+        row.unit !== undefined &&
+        (String(row.hospital_item_name || '').trim() !== '' || Number(row.unit) !== 0);
+
       return [
         row.hospital_item_name || '',
-        row.unit ?? '',
+        hasUnitVal ? row.unit : '',
         statusLabel,
         pid ? idToLabel.get(pid) || '' : '',
         res?.hna ? res.hna : '',
@@ -90,48 +123,46 @@ function DoctorHandsontableCard({
       ];
     });
 
-    while (rows.length < MIN_ROWS_PER_DOCTOR) {
+    const targetRows = Math.max(minRows, rows.length);
+    while (rows.length < targetRows) {
       rows.push(['', '', '', '', '', '']);
     }
     return rows;
-  }, [card.entries, idToLabel]);
+  }, [card.entries, idToLabel, minRows]);
 
   const handleBeforePaste = (data, coords) => {
     if (!data || data.length === 0) return;
     const maxCols = Math.max(...data.map((r) => r.length));
     const startCol = coords?.[0]?.startCol ?? 0;
+    const startRow = coords?.[0]?.startRow ?? 0;
 
-    if (maxCols >= 2 && startCol === 0) {
-      const { rows: parsed, detectedFormat } = parsePastedMatrix(data, card.doctorName);
+    if (startCol === 0 && (maxCols >= 2 || data.length >= 20)) {
+      let parsed = [];
+      let detectedFormat = 'single_col';
+      if (maxCols >= 2) {
+        const res = parsePastedMatrix(data, card.doctorName);
+        parsed = res.rows;
+        detectedFormat = res.detectedFormat;
+      } else {
+        parsed = data
+          .map((r) => String(r?.[0] ?? '').trim())
+          .filter(Boolean)
+          .map((item) => ({
+            hospital_item_name: item,
+            satuan_rs: '',
+            unit: '',
+            doctor_name: card.doctorName,
+            supplier: '',
+          }));
+      }
+
       if (parsed.length > 0) {
-        const isFullExcelFormat =
-          detectedFormat === 'melinda3_full' || detectedFormat === 'melinda12_full';
-        const uniqueDocs = new Set(
-          parsed.map((p) => normalizeDoctorKey(p.doctor_name)).filter(Boolean)
-        );
-
-        if (isFullExcelFormat && uniqueDocs.size > 1) {
-          onRouteMultiDoctorRows(parsed, detectedFormat);
-          return false;
-        }
-
-        const stamped = parsed.map((p) => ({
-          ...p,
-          doctor_name: card.doctorName,
-          doctor_id: card.doctorId || null,
-        }));
-
-        const startRow = coords?.[0]?.startRow ?? 0;
-        const existingNonEmpty = card.entries
-          .map((e) => e.row)
-          .filter((r) => String(r.hospital_item_name || '').trim() !== '');
-
-        const nextDocRows =
-          startRow === 0 || existingNonEmpty.length === 0
-            ? stamped
-            : [...existingNonEmpty, ...stamped];
-
-        onReplaceDoctorRows(card, nextDocRows, detectedFormat);
+        onProgressivePaste({
+          card,
+          parsed,
+          detectedFormat,
+          startRow,
+        });
         return false;
       }
     }
@@ -146,7 +177,7 @@ function DoctorHandsontableCard({
       while (updated.length <= rowIdx) {
         updated.push({
           hospital_item_name: '',
-          unit: 0,
+          unit: '',
           doctor_name: card.doctorName,
           doctor_id: card.doctorId || null,
           supplier: '',
@@ -162,20 +193,32 @@ function DoctorHandsontableCard({
       if (colIdx === 0) {
         target.hospital_item_name = String(newVal ?? '').trim();
         target.sanbe_product_id = null;
+        target.match_source = undefined;
+        target.fuzzy_score = undefined;
         target.is_ignored = false;
         target.disable_fuzzy = false;
+        target._fuzzy_checked = false;
       } else if (colIdx === 1) {
-        target.unit = parseExcelNumber(newVal);
+        target.unit =
+          newVal === '' || newVal === null || newVal === undefined
+            ? ''
+            : parseExcelNumber(newVal);
       } else if (colIdx === 3) {
         const str = String(newVal ?? '').trim();
         if (!str) {
           target.sanbe_product_id = null;
+          target.match_source = undefined;
+          target.fuzzy_score = undefined;
           target.disable_fuzzy = true;
+          target._fuzzy_checked = true;
         } else {
           const foundId = labelToProductId.get(str) || labelToProductId.get(normalizeName(str));
           target.sanbe_product_id = foundId || null;
+          target.match_source = 'manual';
+          target.fuzzy_score = foundId ? 100 : 0;
           target.is_ignored = false;
           target.disable_fuzzy = false;
+          target._fuzzy_checked = true;
         }
       } else if (colIdx === 4) {
         target.custom_hna = newVal === '' || newVal === null ? null : parseExcelNumber(newVal);
@@ -187,7 +230,8 @@ function DoctorHandsontableCard({
     while (
       updated.length > 0 &&
       !updated[updated.length - 1].hospital_item_name &&
-      !updated[updated.length - 1].unit
+      !Number(updated[updated.length - 1].unit || 0) &&
+      !updated[updated.length - 1].sanbe_product_id
     ) {
       updated.pop();
     }
@@ -196,23 +240,42 @@ function DoctorHandsontableCard({
   };
 
   const handleAddRow = () => {
-    const existing = card.entries.map((e) => ({ ...e.row }));
-    existing.push({
-      hospital_item_name: '',
-      unit: 1,
-      doctor_name: card.doctorName,
-      doctor_id: card.doctorId || null,
-      sanbe_product_id: null,
-    });
-    onReplaceDoctorRows(card, existing);
+    const nextCount = Math.max(minRows, card.entries.length) + 1;
+    setMinRows(nextCount);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const hot = hotRef.current?.hotInstance;
+        if (hot && typeof hot.selectCell === 'function' && hot.countRows() >= nextCount) {
+          hot.selectCell(nextCount - 1, 0);
+        }
+      });
+    }
   };
 
   const handleClearDoctor = () => {
+    setMinRows(MIN_ROWS_PER_DOCTOR);
     onReplaceDoctorRows(card, []);
     if (onNotify) onNotify(`Tabel input untuk ${card.doctorName} dibersihkan.`);
   };
 
-  const gridHeight = Math.min(360, Math.max(230, tableData.length * 26 + 42));
+  const selectedBlockIndices = useMemo(() => {
+    if (!selectedRange || card.entries.length === 0) return [];
+    const start = Math.max(0, selectedRange.minR);
+    const end = Math.min(card.entries.length - 1, selectedRange.maxR);
+    if (start > end) return [];
+    return card.entries.slice(start, end + 1).map((e) => e.idx);
+  }, [selectedRange, card.entries]);
+
+  const handleDeleteSelectedBlock = () => {
+    if (selectedBlockIndices.length === 0) return;
+    onRemoveIndices(
+      new Set(selectedBlockIndices),
+      `${selectedBlockIndices.length} baris terpilih dihapus dari ${card.doctorName}.`
+    );
+    setSelectedRange(null);
+  };
+
+  const gridHeight = Math.min(520, Math.max(235, tableData.length * 24 + 44));
 
   return (
     <div
@@ -292,6 +355,12 @@ function DoctorHandsontableCard({
             </span>
           )}
 
+          {card.ignoredCount > 0 && (
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200">
+              {card.ignoredCount} Non-SANBE
+            </span>
+          )}
+
           {card.mappedCount > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
               <CheckCircle2 className="h-3.5 w-3.5" />
@@ -330,14 +399,54 @@ function DoctorHandsontableCard({
             </span>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {card.unmappedCount > 0 && (
+              {selectedBlockIndices.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => onAutoSuggestDoctor(card)}
-                  className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700"
+                  onClick={handleDeleteSelectedBlock}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100"
                 >
-                  <Sparkles className="h-3 w-3" />
-                  Cocokkan Otomatis ({card.unmappedCount})
+                  <Trash2 className="h-3 w-3" />
+                  Hapus Baris Terblok ({selectedBlockIndices.length})
+                </button>
+              )}
+              {card.unmappedCount > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onAutoSuggestDoctor(card)}
+                    className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Cocokkan Otomatis ({card.unmappedCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAllUnmappedDoctor(card)}
+                    className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Hilangkan Belum Cocok ({card.unmappedCount})
+                  </button>
+                </>
+              )}
+              {card.ignoredCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveAllIgnoredDoctor(card)}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Hapus Non-SANBE ({card.ignoredCount})
+                </button>
+              )}
+              {(card.unmappedCount > 0 || card.ignoredCount > 0) && (
+                <button
+                  type="button"
+                  onClick={() => onOpenElimModal(card)}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-800 hover:bg-amber-100"
+                >
+                  <ListChecks className="h-3 w-3" />
+                  Pilih Eliminasi ({card.unmappedCount + card.ignoredCount})
                 </button>
               )}
               <button
@@ -361,7 +470,39 @@ function DoctorHandsontableCard({
             </div>
           </div>
 
-          <div className="ht-wrapper">
+          <div className="relative ht-wrapper">
+            {pasteProgress?.active && pasteProgress.cardKey === card.cardKey && (
+              <div className="border-b border-blue-200 bg-gradient-to-r from-blue-50 via-sky-50 to-blue-50 px-4 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-blue-900">
+                    <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                    <span>{pasteProgress.phase || 'Memasukkan data bertahap...'}</span>
+                    <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-blue-700 ring-1 ring-blue-200">
+                      {pasteProgress.processed} / {pasteProgress.total} baris ({pasteProgress.percent}%)
+                    </span>
+                    {pasteProgress.matched > 0 && (
+                      <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                        {pasteProgress.matched} cocok SANBE
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onCancelPaste}
+                    className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                  >
+                    <X className="h-3 w-3" />
+                    Batalkan
+                  </button>
+                </div>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-blue-500 via-sky-500 to-emerald-500 transition-all duration-150"
+                    style={{ width: `${Math.max(4, pasteProgress.percent || 0)}%` }}
+                  />
+                </div>
+              </div>
+            )}
             <HotTable
               ref={hotRef}
               data={tableData}
@@ -431,6 +572,23 @@ function DoctorHandsontableCard({
               contextMenu={true}
               beforePaste={handleBeforePaste}
               afterChange={handleAfterChange}
+              beforeRemoveRow={(index, amount) => {
+                const slice = card.entries.slice(index, index + amount).map((e) => e.idx);
+                if (slice.length > 0) {
+                  onRemoveIndices(
+                    new Set(slice),
+                    `${slice.length} baris dihapus dari ${card.doctorName}.`
+                  );
+                }
+                return false;
+              }}
+              afterSelectionEnd={(r1, _c1, r2) => {
+                setSelectedRange({
+                  minR: Math.min(r1, r2),
+                  maxR: Math.max(r1, r2),
+                });
+              }}
+              afterDeselect={() => setSelectedRange(null)}
               licenseKey="non-commercial-and-evaluation"
             />
           </div>
@@ -444,6 +602,7 @@ export default function HandsontableInputGrid({
   rawRows,
   onRawRowsChange,
   resolvedRows,
+  mappings = [],
   products,
   hospital,
   periodLabel,
@@ -457,7 +616,9 @@ export default function HandsontableInputGrid({
   savingMappings,
 }) {
   const fileInputRef = useRef(null);
+  const cancelIngestRef = useRef(false);
   const [excelBusy, setExcelBusy] = useState(false);
+  const [pasteProgress, setPasteProgress] = useState(null);
   const [doctorSearch, setDoctorSearch] = useState('');
   const [viewFilter, setViewFilter] = useState('all'); // all | filled
   const [page, setPage] = useState(1);
@@ -470,6 +631,12 @@ export default function HandsontableInputGrid({
     doctor_seq_code: '',
   });
   const [addingDoc, setAddingDoc] = useState(false);
+
+  const [undoRows, setUndoRows] = useState(null);
+  const [elimState, setElimState] = useState(null);
+  const [elimSearch, setElimSearch] = useState('');
+  const [elimFilter, setElimFilter] = useState('unmapped');
+  const [elimChecked, setElimChecked] = useState(() => new Set());
 
   const { productLabels, labelToProductId, idToLabel } = useMemo(() => {
     const labels = [];
@@ -537,6 +704,7 @@ export default function HandsontableInputGrid({
         entries: [],
         mappedCount: 0,
         unmappedCount: 0,
+        ignoredCount: 0,
         subtotal: 0,
       });
     }
@@ -579,6 +747,7 @@ export default function HandsontableInputGrid({
           entries: [],
           mappedCount: 0,
           unmappedCount: 0,
+          ignoredCount: 0,
           subtotal: 0,
         });
       }
@@ -590,6 +759,7 @@ export default function HandsontableInputGrid({
     for (const c of combined) {
       let mappedCount = 0;
       let unmappedCount = 0;
+      let ignoredCount = 0;
       let subtotal = 0;
       for (const { res } of c.entries) {
         if (!res || res.status === 'empty') continue;
@@ -598,10 +768,13 @@ export default function HandsontableInputGrid({
           subtotal += Number(res.subtotal || 0);
         } else if (res.status === 'unmapped') {
           unmappedCount += 1;
+        } else if (res.status === 'ignored' || res.status === 'non_sanbe') {
+          ignoredCount += 1;
         }
       }
       c.mappedCount = mappedCount;
       c.unmappedCount = unmappedCount;
+      c.ignoredCount = ignoredCount;
       c.subtotal = subtotal;
     }
 
@@ -625,7 +798,11 @@ export default function HandsontableInputGrid({
 
   // Reset filter, page, dan default buka kartu saat rumah sakit berganti
   useEffect(() => {
+    cancelIngestRef.current = true;
+    setPasteProgress(null);
     setDoctorSearch('');
+    setUndoRows(null);
+    setElimState(null);
     const filled = doctorCards.filter((c) => c.entries.length > 0);
     setViewFilter(doctorCards.length > 5 && filled.length > 0 ? 'filled' : 'all');
     setPage(1);
@@ -643,14 +820,9 @@ export default function HandsontableInputGrid({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hospital?.id]);
 
-  // Pastikan setiap dokter yang tiba-tiba terisi otomatis terbuka; jika semua kosong kembali ke 'all'
+  // Pastikan setiap dokter yang tiba-tiba terisi otomatis terbuka
   useEffect(() => {
     const filled = doctorCards.filter((c) => c.entries.length > 0);
-    if (filled.length === 0 && viewFilter === 'filled') {
-      setViewFilter('all');
-      setPage(1);
-      return;
-    }
     if (filled.length > 0) {
       setExpandedKeys((prev) => {
         let changed = false;
@@ -664,7 +836,7 @@ export default function HandsontableInputGrid({
         return changed ? next : prev;
       });
     }
-  }, [doctorCards, viewFilter]);
+  }, [doctorCards]);
 
   // Statistik global obat di RS ini
   const stats = useMemo(() => {
@@ -744,13 +916,202 @@ export default function HandsontableInputGrid({
     onRawRowsChange([...otherRows, ...stamped], detectedFormat);
   };
 
-  const handleRouteMultiDoctorRows = (parsedRows, detectedFormat) => {
-    onRawRowsChange(parsedRows, detectedFormat);
-    setViewFilter('filled');
-    setPage(1);
-    if (onNotify) {
-      onNotify(`Data banyak dokter dari Excel dimuat & dipisahkan ke kartu dokter masing-masing!`);
+  const runProgressiveIngestion = async ({
+    baseOtherRows = [],
+    incomingRows = [],
+    detectedFormat = '',
+    doctorCard = null,
+    switchToFilled = false,
+  }) => {
+    const total = incomingRows.length;
+    if (total === 0) return;
+
+    const mappingByNorm = new Map();
+    for (const m of mappings || []) {
+      if (m.hospital_id === hospital?.id) {
+        mappingByNorm.set(normalizeName(m.hospital_item_name), m);
+      }
     }
+    const prodById = new Map((products || []).map((p) => [p.id, p]));
+    const batchFuzzyCache = new Map();
+
+    const isLarge = total > 20;
+    cancelIngestRef.current = false;
+
+    if (isLarge) {
+      setPasteProgress({
+        active: true,
+        cardKey: doctorCard?.cardKey || null,
+        doctorName: doctorCard?.doctorName || hospital?.name || 'Rumah Sakit',
+        total,
+        processed: 0,
+        matched: 0,
+        percent: 5,
+        phase: 'Mempersiapkan data untuk masuk ke tabel...',
+      });
+      await waitForAnimationFrame();
+    }
+
+    const chunkSize = total > 800 ? 120 : total > 200 ? 45 : 25;
+    const resolvedIncoming = [];
+    let matchedCount = 0;
+
+    for (let start = 0; start < total; start += chunkSize) {
+      if (cancelIngestRef.current) {
+        setPasteProgress(null);
+        if (onNotify) {
+          onNotify(
+            `Proses tempel dibatalkan (${resolvedIncoming.length} dari ${total} baris sempat masuk).`,
+            'error'
+          );
+        }
+        return;
+      }
+
+      const end = Math.min(total, start + chunkSize);
+      for (let i = start; i < end; i++) {
+        const r = incomingRows[i];
+        const rawName = String(r.hospital_item_name || '').trim();
+        if (!rawName) {
+          resolvedIncoming.push(r);
+          continue;
+        }
+
+        if (r.sanbe_product_id || r.is_ignored) {
+          if (r.sanbe_product_id && !r.is_ignored) matchedCount += 1;
+          resolvedIncoming.push({ ...r, _fuzzy_checked: true });
+          continue;
+        }
+
+        const norm = normalizeName(rawName);
+        const stripped = stripVariantTags(rawName);
+        const mapRule = mappingByNorm.get(norm) || mappingByNorm.get(stripped);
+
+        if (mapRule?.is_ignored) {
+          resolvedIncoming.push({ ...r, is_ignored: true, _fuzzy_checked: true });
+          continue;
+        }
+
+        if (mapRule?.sanbe_product_id && prodById.get(Number(mapRule.sanbe_product_id))) {
+          matchedCount += 1;
+          resolvedIncoming.push({
+            ...r,
+            sanbe_product_id: Number(mapRule.sanbe_product_id),
+            match_source: 'saved_mapping',
+            _fuzzy_checked: true,
+          });
+          continue;
+        }
+
+        const supplier = String(r.supplier || '').trim();
+        if (supplier && supplier !== '-' && supplier.toUpperCase() !== 'SANBE') {
+          resolvedIncoming.push({ ...r, _fuzzy_checked: true });
+          continue;
+        }
+
+        const cKey = `${norm}|${supplier}`;
+        let fuzzyRes = batchFuzzyCache.get(cKey);
+        if (!fuzzyRes) {
+          fuzzyRes = suggestSanbeProduct(rawName, products, supplier);
+          batchFuzzyCache.set(cKey, fuzzyRes);
+        }
+
+        if (
+          fuzzyRes?.product &&
+          (fuzzyRes.confidence === 'high' || fuzzyRes.confidence === 'medium')
+        ) {
+          matchedCount += 1;
+          resolvedIncoming.push({
+            ...r,
+            sanbe_product_id: fuzzyRes.product.id,
+            match_source: 'fuzzy',
+            fuzzy_score: fuzzyRes.score,
+            _fuzzy_checked: true,
+          });
+        } else {
+          resolvedIncoming.push({ ...r, _fuzzy_checked: true });
+        }
+      }
+
+      const isLast = end >= total;
+      if (isLast && switchToFilled) {
+        setViewFilter('filled');
+        setPage(1);
+      }
+
+      onRawRowsChange([...baseOtherRows, ...resolvedIncoming], isLast ? detectedFormat : undefined);
+
+      if (isLarge) {
+        const pct = Math.min(100, Math.round((end / total) * 100));
+        setPasteProgress({
+          active: true,
+          cardKey: doctorCard?.cardKey || null,
+          doctorName: doctorCard?.doctorName || hospital?.name || 'Rumah Sakit',
+          total,
+          processed: end,
+          matched: matchedCount,
+          percent: pct,
+          phase: isLast
+            ? 'Selesai memuat seluruh data!'
+            : 'Memasukkan & mencocokkan obat bertahap...',
+        });
+        await waitForAnimationFrame();
+      }
+    }
+
+    if (isLarge) {
+      await new Promise((r) => setTimeout(r, 420));
+      setPasteProgress(null);
+    }
+  };
+
+  const handleProgressivePaste = ({ card, parsed, detectedFormat, startRow }) => {
+    const isFullExcelFormat =
+      detectedFormat === 'melinda3_full' || detectedFormat === 'melinda12_full';
+    const uniqueDocs = new Set(
+      parsed.map((p) => normalizeDoctorKey(p.doctor_name)).filter(Boolean)
+    );
+
+    if (isFullExcelFormat && uniqueDocs.size > 1) {
+      runProgressiveIngestion({
+        baseOtherRows: [],
+        incomingRows: parsed,
+        detectedFormat,
+        doctorCard: null,
+        switchToFilled: true,
+      });
+      return;
+    }
+
+    const stamped = parsed.map((p) => ({
+      ...p,
+      doctor_name: card.doctorName,
+      doctor_id: card.doctorId || null,
+    }));
+
+    const existingNonEmpty = card.entries
+      .map((e) => e.row)
+      .filter((r) => String(r.hospital_item_name || '').trim() !== '');
+
+    const nextDocRows =
+      startRow === 0 || existingNonEmpty.length === 0
+        ? stamped
+        : [...existingNonEmpty, ...stamped];
+
+    const idxToRemove = new Set(card.entries.map((e) => e.idx));
+    const otherRows = rawRows.filter((_, idx) => !idxToRemove.has(idx));
+
+    runProgressiveIngestion({
+      baseOtherRows: otherRows,
+      incomingRows: nextDocRows,
+      detectedFormat,
+      doctorCard: card,
+      switchToFilled: false,
+    });
+  };
+
+  const handleCancelPaste = () => {
+    cancelIngestRef.current = true;
   };
 
   const handleAutoSuggestDoctor = (card) => {
@@ -764,9 +1125,14 @@ export default function HandsontableInputGrid({
         row.supplier
       );
       if (product && (confidence === 'high' || confidence === 'medium')) {
-        return { ...row, sanbe_product_id: product.id };
+        return {
+          ...row,
+          sanbe_product_id: product.id,
+          match_source: 'fuzzy',
+          _fuzzy_checked: true,
+        };
       }
-      return row;
+      return { ...row, _fuzzy_checked: false };
     });
     onRawRowsChange(nextRows);
   };
@@ -780,9 +1146,14 @@ export default function HandsontableInputGrid({
         row.supplier
       );
       if (product && (confidence === 'high' || confidence === 'medium')) {
-        return { ...row, sanbe_product_id: product.id };
+        return {
+          ...row,
+          sanbe_product_id: product.id,
+          match_source: 'fuzzy',
+          _fuzzy_checked: true,
+        };
       }
-      return row;
+      return { ...row, _fuzzy_checked: false };
     });
     onRawRowsChange(nextRows);
   };
@@ -814,8 +1185,184 @@ export default function HandsontableInputGrid({
   };
 
   const handleClearAll = () => {
+    setUndoRows([...rawRows]);
     onRawRowsChange([]);
     setViewFilter('all');
+  };
+
+  const handleRemoveIndices = (indicesSet, message) => {
+    if (!indicesSet || indicesSet.size === 0) return;
+    setUndoRows([...rawRows]);
+    const nextRows = rawRows.filter((_, idx) => !indicesSet.has(idx));
+    onRawRowsChange(nextRows);
+    if (onNotify && message) onNotify(message);
+  };
+
+  const handleUndoDelete = () => {
+    if (!undoRows) return;
+    onRawRowsChange(undoRows);
+    setUndoRows(null);
+    if (onNotify) onNotify('Penghapusan baris dibatalkan & dikembalikan.');
+  };
+
+  const handleRemoveAllUnmappedGlobal = () => {
+    const idxSet = new Set();
+    for (const r of resolvedRows) {
+      if (r.status === 'unmapped') idxSet.add(r.idx);
+    }
+    if (idxSet.size === 0) return;
+    handleRemoveIndices(
+      idxSet,
+      `${idxSet.size} baris belum cocok dihilangkan dari semua dokter di ${hospital?.name}.`
+    );
+  };
+
+  const handleRemoveAllUnmappedDoctor = (card) => {
+    const idxSet = new Set();
+    for (const e of card.entries) {
+      if (e.res?.status === 'unmapped') idxSet.add(e.idx);
+    }
+    if (idxSet.size === 0) return;
+    handleRemoveIndices(
+      idxSet,
+      `${idxSet.size} baris belum cocok dihilangkan dari ${card.doctorName}.`
+    );
+  };
+
+  const handleRemoveAllIgnoredGlobal = () => {
+    const idxSet = new Set();
+    for (const r of resolvedRows) {
+      if (r.status === 'ignored' || r.status === 'non_sanbe') idxSet.add(r.idx);
+    }
+    if (idxSet.size === 0) return;
+    handleRemoveIndices(
+      idxSet,
+      `${idxSet.size} baris Non-SANBE / Diabaikan dihilangkan dari semua dokter di ${hospital?.name}.`
+    );
+  };
+
+  const handleRemoveAllIgnoredDoctor = (card) => {
+    const idxSet = new Set();
+    for (const e of card.entries) {
+      if (e.res?.status === 'ignored' || e.res?.status === 'non_sanbe') idxSet.add(e.idx);
+    }
+    if (idxSet.size === 0) return;
+    handleRemoveIndices(
+      idxSet,
+      `${idxSet.size} baris Non-SANBE / Diabaikan dihilangkan dari ${card.doctorName}.`
+    );
+  };
+
+  const openElimModal = (card = null) => {
+    const unmappedInScope = card
+      ? card.unmappedCount
+      : stats.unmapped;
+    setElimSearch('');
+    setElimFilter(unmappedInScope > 0 ? 'unmapped' : 'ignored_only');
+    setElimChecked(new Set());
+    setElimState({
+      doctorCardKey: card ? card.cardKey : null,
+      title: card ? card.doctorName : hospital?.name || 'Rumah Sakit',
+    });
+  };
+
+  const elimBaseItems = useMemo(() => {
+    if (!elimState) return [];
+    let entries = [];
+    if (elimState.doctorCardKey) {
+      const targetCard = doctorCards.find((c) => c.cardKey === elimState.doctorCardKey);
+      entries = (targetCard?.entries || []).map(({ idx, row, res }) => ({
+        idx,
+        row,
+        res,
+        doctorName: targetCard?.doctorName || row?.doctor_name || '',
+      }));
+    } else {
+      entries = resolvedRows.map((res) => ({
+        idx: res.idx,
+        row: rawRows[res.idx],
+        res,
+        doctorName: res.doctor_name || rawRows[res.idx]?.doctor_name || '',
+      }));
+    }
+    return entries.filter(
+      (item) =>
+        item.row &&
+        (item.res?.status === 'unmapped' ||
+          item.res?.status === 'non_sanbe' ||
+          item.res?.status === 'ignored')
+    );
+  }, [elimState, doctorCards, resolvedRows, rawRows]);
+
+  const elimCounts = useMemo(() => {
+    let unmapped = 0;
+    let ignored = 0;
+    let zeroUnit = 0;
+    for (const it of elimBaseItems) {
+      if (it.res?.status === 'unmapped') unmapped += 1;
+      else if (it.res?.status === 'ignored' || it.res?.status === 'non_sanbe') ignored += 1;
+      if (Number(it.row?.unit || 0) === 0) zeroUnit += 1;
+    }
+    return { unmapped, ignored, zeroUnit, all: elimBaseItems.length };
+  }, [elimBaseItems]);
+
+  const elimVisibleList = useMemo(() => {
+    const q = normalizeName(elimSearch);
+    return elimBaseItems.filter((it) => {
+      if (elimFilter === 'unmapped' && it.res?.status !== 'unmapped') return false;
+      if (
+        elimFilter === 'ignored_only' &&
+        it.res?.status !== 'ignored' &&
+        it.res?.status !== 'non_sanbe'
+      ) {
+        return false;
+      }
+      if (elimFilter === 'zero_unit' && Number(it.row?.unit || 0) !== 0) return false;
+      if (!q) return true;
+      return (
+        normalizeName(it.row?.hospital_item_name || '').includes(q) ||
+        normalizeName(it.doctorName || '').includes(q)
+      );
+    });
+  }, [elimBaseItems, elimFilter, elimSearch]);
+
+  const handleToggleElimIdx = (idx) => {
+    setElimChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  const handleDeleteElimChecked = () => {
+    if (elimChecked.size === 0) return;
+    const count = elimChecked.size;
+    handleRemoveIndices(elimChecked, `${count} baris terpilih berhasil dieliminasi.`);
+    setElimState(null);
+  };
+
+  const handleMarkElimCheckedNonSanbe = async () => {
+    if (!hospital || elimChecked.size === 0) return;
+    const seen = new Set();
+    const toSave = [];
+    for (const it of elimBaseItems) {
+      if (!elimChecked.has(it.idx)) continue;
+      const norm = normalizeName(it.row?.hospital_item_name || '');
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      toSave.push({
+        hospital_id: hospital.id,
+        hospital_item_name: it.row.hospital_item_name,
+        sanbe_product_id: null,
+        is_ignored: true,
+        notes: 'Ditandai Non-SANBE via eliminasi massal',
+      });
+    }
+    if (toSave.length > 0) {
+      await onSaveMappings(toSave);
+    }
+    setElimState(null);
   };
 
   const handleRegisterSingleDoctor = async (card) => {
@@ -894,6 +1441,17 @@ export default function HandsontableInputGrid({
     }
 
     setExcelBusy(true);
+    setPasteProgress({
+      active: true,
+      cardKey: null,
+      doctorName: hospital?.name || 'File Excel',
+      total: 100,
+      processed: 0,
+      matched: 0,
+      percent: 12,
+      phase: `Membaca file ${file.name}...`,
+    });
+    await waitForAnimationFrame();
     try {
       let result;
       if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
@@ -913,14 +1471,20 @@ export default function HandsontableInputGrid({
       }
 
       if (!result?.rows?.length) {
+        setPasteProgress(null);
         if (onNotify) onNotify('Tidak ditemukan baris data obat yang valid di file Excel.', 'error');
         return;
       }
 
-      onRawRowsChange(result.rows, result.detectedFormat || 'excel_import');
-      setViewFilter('filled');
-      setPage(1);
+      await runProgressiveIngestion({
+        baseOtherRows: [],
+        incomingRows: result.rows,
+        detectedFormat: result.detectedFormat || 'excel_import',
+        doctorCard: null,
+        switchToFilled: true,
+      });
     } catch (err) {
+      setPasteProgress(null);
       if (onNotify) onNotify(`Gagal membaca file Excel: ${err.message}`, 'error');
     } finally {
       setExcelBusy(false);
@@ -1013,14 +1577,85 @@ export default function HandsontableInputGrid({
         </div>
       </div>
 
-      {/* Action Bar Global Penyesuaian Obat RS */}
-      {(stats.unmapped > 0 || stats.pendingToSave.length > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
-          <div className="text-xs text-amber-900">
+      {/* Banner Loader Bertahap Global (saat Import Excel atau Tempel Data Banyak Dokter) */}
+      {pasteProgress?.active && !pasteProgress.cardKey && (
+        <div className="rounded-xl border border-blue-300 bg-gradient-to-r from-blue-50 via-sky-50 to-indigo-50 p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-blue-900">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+              <span>{pasteProgress.phase}</span>
+              <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-blue-700 ring-1 ring-blue-200">
+                {pasteProgress.processed} / {pasteProgress.total} baris ({pasteProgress.percent}%)
+              </span>
+              {pasteProgress.matched > 0 && (
+                <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                  {pasteProgress.matched} cocok SANBE
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelPaste}
+              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+            >
+              <X className="h-3 w-3" />
+              Batalkan
+            </button>
+          </div>
+          <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-blue-100">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-blue-500 via-sky-500 to-emerald-500 transition-all duration-150"
+              style={{ width: `${Math.max(4, pasteProgress.percent || 0)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Banner Undo Setelah Penghapusan Massal */}
+      {undoRows && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-300 bg-slate-100 px-4 py-2.5 text-xs text-slate-800">
+          <span>
+            Sebagian atau seluruh baris belum cocok baru saja dihilangkan dari tabel input.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUndoDelete}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 py-1 font-semibold text-blue-700 hover:bg-blue-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Urungkan Hapus Terakhir
+            </button>
+            <button
+              type="button"
+              onClick={() => setUndoRows(null)}
+              className="rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-200"
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Action Bar Global Penyesuaian & Hapus Obat Non-SANBE RS */}
+      {(stats.unmapped > 0 || stats.nonSanbe + stats.ignored > 0 || stats.pendingToSave.length > 0) && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+            stats.unmapped > 0
+              ? 'border-amber-200 bg-amber-50'
+              : 'border-slate-200 bg-slate-50'
+          }`}
+        >
+          <div className={`text-xs ${stats.unmapped > 0 ? 'text-amber-900' : 'text-slate-700'}`}>
             {stats.unmapped > 0 ? (
               <span>
-                Ada <strong>{stats.unmappedUnique.length}</strong> nama obat RS belum cocok di{' '}
-                <strong>{hospital?.name}</strong>. Pilih pada kolom <em>Produk SANBE</em> di tabel atau klik Cocokkan Otomatis.
+                Ada <strong>{stats.unmappedUnique.length}</strong> nama obat RS ({stats.unmapped} baris) belum cocok di{' '}
+                <strong>{hospital?.name}</strong>. Pilih di tabel, gunakan <strong>Pilih Eliminasi</strong>, atau klik <strong>Hilangkan Semua Belum Cocok</strong>.
+              </span>
+            ) : stats.nonSanbe + stats.ignored > 0 ? (
+              <span>
+                Terdapat <strong>{stats.nonSanbe + stats.ignored}</strong> baris berstatus <strong>Non-SANBE / Diabaikan</strong> dari aturan RS{' '}
+                <strong>{hospital?.name}</strong>. Klik <strong>Hapus Semua Non-SANBE</strong> untuk membersihkan tabel agar hanya menyisakan obat SANBE.
               </span>
             ) : (
               <span>
@@ -1042,6 +1677,14 @@ export default function HandsontableInputGrid({
                 </button>
                 <button
                   type="button"
+                  onClick={handleRemoveAllUnmappedGlobal}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Hilangkan Semua Belum Cocok ({stats.unmapped})
+                </button>
+                <button
+                  type="button"
                   onClick={handleIgnoreUnmapped}
                   disabled={savingMappings}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
@@ -1050,6 +1693,26 @@ export default function HandsontableInputGrid({
                   Tandai Sisa Non-SANBE
                 </button>
               </>
+            )}
+            {stats.nonSanbe + stats.ignored > 0 && (
+              <button
+                type="button"
+                onClick={handleRemoveAllIgnoredGlobal}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Hapus Semua Non-SANBE ({stats.nonSanbe + stats.ignored})
+              </button>
+            )}
+            {stats.unmapped + stats.nonSanbe + stats.ignored > 0 && (
+              <button
+                type="button"
+                onClick={() => openElimModal(null)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+              >
+                <ListChecks className="h-3.5 w-3.5" />
+                Pilih Eliminasi ({stats.unmapped + stats.nonSanbe + stats.ignored})
+              </button>
             )}
             {stats.pendingToSave.length > 0 && (
               <button
@@ -1170,6 +1833,18 @@ export default function HandsontableInputGrid({
               ? 'Pindah ke tab "Semua Dokter RS" lalu buka salah satu dokter untuk mulai mengisi data.'
               : 'Coba ubah kata kunci pencarian atau kosongkan kotak cari.'}
           </p>
+          {viewFilter === 'filled' && doctorCards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setViewFilter('all');
+                setPage(1);
+              }}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Lihat Semua Dokter RS ({doctorCards.length})
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -1188,9 +1863,15 @@ export default function HandsontableInputGrid({
               labelToProductId={labelToProductId}
               idToLabel={idToLabel}
               onReplaceDoctorRows={handleReplaceDoctorRows}
-              onRouteMultiDoctorRows={handleRouteMultiDoctorRows}
               onRegisterSingleDoctor={handleRegisterSingleDoctor}
               onAutoSuggestDoctor={handleAutoSuggestDoctor}
+              onRemoveIndices={handleRemoveIndices}
+              onRemoveAllUnmappedDoctor={handleRemoveAllUnmappedDoctor}
+              onRemoveAllIgnoredDoctor={handleRemoveAllIgnoredDoctor}
+              onOpenElimModal={openElimModal}
+              onProgressivePaste={handleProgressivePaste}
+              pasteProgress={pasteProgress}
+              onCancelPaste={handleCancelPaste}
               onNotify={onNotify}
             />
           ))}
@@ -1301,6 +1982,233 @@ export default function HandsontableInputGrid({
             </button>
           </div>
         </form>
+      </CrudModal>
+
+      {/* Modal Eliminasi Baris Massal (Belum Cocok / Non-SANBE) */}
+      <CrudModal
+        open={Boolean(elimState)}
+        onClose={() => setElimState(null)}
+        title={`Eliminasi Massal — ${elimState?.title || ''}`}
+        subtitle="Centang baris obat yang ingin dihapus dari tabel input (atau tandai Non-SANBE). Klik di mana saja pada baris untuk memilih."
+        maxWidthClass="max-w-3xl"
+      >
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs">
+              {elimCounts.unmapped > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setElimFilter('unmapped')}
+                  className={`rounded-md px-2.5 py-1 font-semibold ${
+                    elimFilter === 'unmapped'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Belum Cocok ({elimCounts.unmapped})
+                </button>
+              )}
+              {elimCounts.ignored > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setElimFilter('ignored_only')}
+                  className={`rounded-md px-2.5 py-1 font-semibold ${
+                    elimFilter === 'ignored_only'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Non-SANBE / Diabaikan ({elimCounts.ignored})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setElimFilter('zero_unit')}
+                className={`rounded-md px-2.5 py-1 font-semibold ${
+                  elimFilter === 'zero_unit'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Unit = 0 ({elimCounts.zeroUnit})
+              </button>
+              <button
+                type="button"
+                onClick={() => setElimFilter('all_unmatched')}
+                className={`rounded-md px-2.5 py-1 font-semibold ${
+                  elimFilter === 'all_unmatched'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Semua ({elimCounts.all})
+              </button>
+            </div>
+
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={elimSearch}
+                onChange={(e) => setElimSearch(e.target.value)}
+                placeholder="Cari nama obat..."
+                className="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+            <span className="font-semibold text-slate-700">
+              Tercentang: <span className="text-rose-600">{elimChecked.size}</span> baris
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setElimChecked((prev) => {
+                    const next = new Set(prev);
+                    for (const it of elimVisibleList) next.add(it.idx);
+                    return next;
+                  });
+                }}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Centang Semua ({elimVisibleList.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setElimChecked((prev) => {
+                    const next = new Set(prev);
+                    for (const it of elimVisibleList) {
+                      if (Number(it.row?.unit || 0) === 0) next.add(it.idx);
+                    }
+                    return next;
+                  });
+                }}
+                className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-800 hover:bg-amber-100"
+              >
+                Centang Unit = 0
+              </button>
+              <button
+                type="button"
+                onClick={() => setElimChecked(new Set())}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Kosongkan Centang
+              </button>
+            </div>
+          </div>
+
+          <div className="max-h-[340px] overflow-y-auto rounded-xl border border-slate-200">
+            <table className="min-w-full divide-y divide-slate-200 text-xs">
+              <thead className="sticky top-0 bg-slate-100 text-slate-700">
+                <tr>
+                  <th className="w-10 px-3 py-2 text-center font-semibold">Pilih</th>
+                  <th className="px-3 py-2 text-left font-semibold">Nama Obat RS</th>
+                  {!elimState?.doctorCardKey && (
+                    <th className="px-3 py-2 text-left font-semibold">Dokter</th>
+                  )}
+                  <th className="px-3 py-2 text-right font-semibold">Unit</th>
+                  <th className="px-3 py-2 text-center font-semibold">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {elimVisibleList.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={elimState?.doctorCardKey ? 4 : 5}
+                      className="px-4 py-8 text-center text-slate-400"
+                    >
+                      Tidak ada baris belum cocok pada filter ini.
+                    </td>
+                  </tr>
+                ) : (
+                  elimVisibleList.map((it) => {
+                    const checked = elimChecked.has(it.idx);
+                    const statusText =
+                      it.res?.status === 'unmapped'
+                        ? 'Belum Cocok'
+                        : it.res?.status === 'non_sanbe'
+                        ? 'Non-SANBE'
+                        : 'Diabaikan';
+                    return (
+                      <tr
+                        key={it.idx}
+                        onClick={() => handleToggleElimIdx(it.idx)}
+                        className={`cursor-pointer transition ${
+                          checked ? 'bg-rose-50/70 hover:bg-rose-50' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td
+                          className="px-3 py-2 text-center"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleElimIdx(it.idx)}
+                            className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                          />
+                        </td>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          {it.row?.hospital_item_name}
+                        </td>
+                        {!elimState?.doctorCardKey && (
+                          <td className="px-3 py-2 text-slate-600">{it.doctorName}</td>
+                        )}
+                        <td className="px-3 py-2 text-right font-mono font-semibold text-slate-700">
+                          {it.row?.unit ?? 0}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                              it.res?.status === 'unmapped'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {statusText}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={() => setElimState(null)}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Batal
+            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={elimChecked.size === 0 || savingMappings}
+                onClick={handleMarkElimCheckedNonSanbe}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                Tandai Non-SANBE ({elimChecked.size})
+              </button>
+              <button
+                type="button"
+                disabled={elimChecked.size === 0}
+                onClick={handleDeleteElimChecked}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Hapus {elimChecked.size} Baris Terpilih
+              </button>
+            </div>
+          </div>
+        </div>
       </CrudModal>
     </div>
   );

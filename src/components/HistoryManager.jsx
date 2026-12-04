@@ -106,7 +106,7 @@ export default function HistoryManager({
       periodLabel: recap.period_label,
       doctorName: recap.doctor_name,
       showDoctorSubtitle: false,
-      showDoctorFooter: recap.show_doctor_footer !== false,
+      showDoctorFooter: Boolean(recap.show_doctor_footer),
       doctorFooterText: recap.doctor_footer_text || recap.doctor_name || '',
       items: (recap.items || []).map((it, idx) => ({
         line_no: it.line_no ?? idx + 1,

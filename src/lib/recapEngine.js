@@ -152,6 +152,8 @@ export function resolveGridRows({
     ? doctors.find((d) => d.id === selectedDoctorId)
     : null;
   const selectedKey = selectedDocObj?.normalized_key || normalizeDoctorKey(selectedDoctor);
+  const docResCache = new Map();
+  const fuzzyCache = new Map();
 
   return gridRows.map((row, idx) => {
     const rawName = String(row.hospital_item_name || '').trim();
@@ -164,7 +166,11 @@ export function resolveGridRows({
       return { ...row, idx, status: 'empty' };
     }
 
-    const docRes = resolveDoctorForHospital(doctor, hospitalId, doctors, hospitalDoctors);
+    let docRes = docResCache.get(doctor);
+    if (!docRes) {
+      docRes = resolveDoctorForHospital(doctor, hospitalId, doctors, hospitalDoctors);
+      docResCache.set(doctor, docRes);
+    }
 
     // Filter dokter jika user memilih dokter spesifik
     if ((selectedDoctorId || selectedDoctor) && doctor) {
@@ -197,8 +203,21 @@ export function resolveGridRows({
       : null;
 
     let fuzzyResult = null;
-    if (!manualProduct && !mappedProduct && !row.is_ignored && !mapping?.is_ignored && !row.disable_fuzzy) {
-      fuzzyResult = suggestSanbeProduct(rawName, products, supplier);
+    if (
+      !manualProduct &&
+      !mappedProduct &&
+      !row.is_ignored &&
+      !mapping?.is_ignored &&
+      !row.disable_fuzzy &&
+      !row._fuzzy_checked
+    ) {
+      const cacheKey = `${norm}|${supplier}`;
+      if (fuzzyCache.has(cacheKey)) {
+        fuzzyResult = fuzzyCache.get(cacheKey);
+      } else {
+        fuzzyResult = suggestSanbeProduct(rawName, products, supplier);
+        fuzzyCache.set(cacheKey, fuzzyResult);
+      }
     }
     const fuzzyProduct =
       fuzzyResult?.product && (fuzzyResult.confidence === 'high' || fuzzyResult.confidence === 'medium')
@@ -377,7 +396,7 @@ export function buildHospitalAllDoctorsRecap({
   periodLabel = '',
   teamCode = '',
   staticCode = 'A/10',
-  showDoctorFooter = true,
+  showDoctorFooter = false,
   useShortPdfName = true,
   includeMi = true,
   includeJkn = false,
@@ -385,21 +404,24 @@ export function buildHospitalAllDoctorsRecap({
   includeNegativeNet = false,
   autoSelectAllForMelinda = true,
   perDoctorOverrides = {},
+  preResolvedRows = null,
 }) {
   // Resolusi TANPA filter dokter agar seluruh dokter dalam paste ikut terekap
-  const allResolved = resolveGridRows({
-    gridRows,
-    hospitalId,
-    mappings,
-    products,
-    doctors,
-    hospitalDoctors,
-    selectedDoctor: '',
-    selectedDoctorId: '',
-    includeMi,
-    includeJkn,
-    includeRacikan,
-  });
+  const allResolved =
+    preResolvedRows ||
+    resolveGridRows({
+      gridRows,
+      hospitalId,
+      mappings,
+      products,
+      doctors,
+      hospitalDoctors,
+      selectedDoctor: '',
+      selectedDoctorId: '',
+      includeMi,
+      includeJkn,
+      includeRacikan,
+    });
 
   const rowsByDoctorKey = new Map();
   for (const r of allResolved) {

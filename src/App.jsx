@@ -20,6 +20,7 @@ import {
   deleteDiscount,
   deleteDoctor,
   deleteHospitalDoctor,
+  deleteIgnoredMappingsByHospital,
   deleteMapping,
   deleteSalesRecap,
   fetchAllData,
@@ -112,7 +113,7 @@ export default function App() {
   const [discountPct, setDiscountPct] = useState(10);
   const [footerLeft, setFooterLeft] = useState('');
   const [footerRight, setFooterRight] = useState('');
-  const [showDoctorFooter, setShowDoctorFooter] = useState(true);
+  const [showDoctorFooter, setShowDoctorFooter] = useState(false);
   const [useShortPdfName, setUseShortPdfName] = useState(true);
 
   const [filterOptions] = useState({
@@ -318,9 +319,11 @@ export default function App() {
         includeRacikan: filterOptions.includeRacikan,
         includeNegativeNet: filterOptions.includeNegativeNet,
         perDoctorOverrides: recapOverridesByDoctor,
+        preResolvedRows: resolvedRows,
       }),
     [
       rawRows,
+      resolvedRows,
       selectedHospitalId,
       selectedHospital,
       mappings,
@@ -581,6 +584,15 @@ export default function App() {
     showToast('Penyesuaian obat dihapus.');
   };
 
+  const handleDeleteIgnoredMappings = async (hospitalId) => {
+    if (!hospitalId) return;
+    await deleteIgnoredMappingsByHospital(hospitalId);
+    setMappings((prev) =>
+      prev.filter((m) => !(m.hospital_id === hospitalId && Boolean(m.is_ignored)))
+    );
+    showToast('Semua status "Diabaikan" di RS ini berhasil dihapus.');
+  };
+
   const handleSaveProduct = async (prod) => {
     const saved = await upsertProduct(prod);
     setProducts((prev) => {
@@ -664,7 +676,7 @@ export default function App() {
             total_bt: page.totalBt,
             footer_left: page.footerLeft || '',
             footer_right: page.footerRight || '',
-            show_doctor_footer: page.showDoctorFooter !== false,
+            show_doctor_footer: Boolean(page.showDoctorFooter),
             doctor_footer_text: page.doctorFooterText || page.doctorName || '',
             raw_paste_rows: docRows,
           },
@@ -707,7 +719,7 @@ export default function App() {
     setDiscountPct(Number(recap.discount_pct ?? 10));
     setFooterLeft(recap.footer_left || '');
     setFooterRight(recap.footer_right || '');
-    setShowDoctorFooter(recap.show_doctor_footer !== false);
+    setShowDoctorFooter(Boolean(recap.show_doctor_footer));
 
     if (Array.isArray(recap.raw_paste_rows) && recap.raw_paste_rows.length > 0) {
       setRawRows(recap.raw_paste_rows);
@@ -749,7 +761,7 @@ export default function App() {
       periodLabel: recap.period_label || periodLabel,
       doctor_id: recap.doctor_id || null,
       doctorName: recap.doctor_name || 'Dokter',
-      showDoctorFooter: recap.show_doctor_footer !== false,
+      showDoctorFooter: Boolean(recap.show_doctor_footer),
       doctorFooterText: recap.doctor_footer_text || recap.doctor_name || '',
       items: (recap.items || []).map((it, idx) => ({
         line_no: it.line_no ?? idx + 1,
@@ -1136,6 +1148,7 @@ export default function App() {
                 rawRows={rawRows}
                 onRawRowsChange={handleRawRowsChange}
                 resolvedRows={resolvedRows}
+                mappings={mappings}
                 products={products}
                 hospital={selectedHospital}
                 periodLabel={periodLabel}
@@ -1261,6 +1274,7 @@ export default function App() {
             mappings={mappings}
             onSaveMapping={handleSaveSingleMapping}
             onDeleteMapping={handleDeleteMapping}
+            onDeleteIgnoredMappings={handleDeleteIgnoredMappings}
           />
         ) : mainTab === 'products' ? (
           <MasterProductsManager products={products} onSaveProduct={handleSaveProduct} />

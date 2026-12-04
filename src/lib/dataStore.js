@@ -453,6 +453,25 @@ export async function deleteMapping(id) {
   return true;
 }
 
+export async function deleteIgnoredMappingsByHospital(hospitalId) {
+  if (!hospitalId) return true;
+  if (!isSupabaseConfigured) {
+    const db = loadLocalDb();
+    db.mappings = db.mappings.filter(
+      (m) => !(m.hospital_id === hospitalId && Boolean(m.is_ignored))
+    );
+    saveLocalDb(db);
+    return true;
+  }
+  const { error } = await supabase
+    .from('hospital_drug_mappings')
+    .delete()
+    .eq('hospital_id', hospitalId)
+    .eq('is_ignored', true);
+  if (error) throw error;
+  return true;
+}
+
 export async function upsertProduct(product) {
   const payload = {
     no_urut: Number(product.no_urut || 0),

@@ -53,12 +53,14 @@ function appendDoctorPageSheet(wb, page, pageIdx, usedNames) {
   r2.font = { name: 'Calibri', size: 11, bold: true };
   r2.alignment = { horizontal: 'center', vertical: 'middle' };
 
-  if (page.doctorName) {
+  if (page.showDoctorSubtitle && page.doctorName) {
     ws.mergeCells('A3:E3');
     const r3 = ws.getCell('A3');
     r3.value = `DOKTER : ${String(page.doctorName).toUpperCase()}`;
     r3.font = { name: 'Calibri', size: 10, italic: true };
     r3.alignment = { horizontal: 'center', vertical: 'middle' };
+  } else {
+    ws.getRow(3).height = 8;
   }
 
   ws.mergeCells('A4:A5');
@@ -192,7 +194,8 @@ export function buildHospitalBundleWorkbook({
   grandTotalValue,
   grandTotalBt,
   includeSummarySheets = false,
-  showDoctorFooter = true,
+  showDoctorSubtitle = false,
+  showDoctorFooter = false,
   footerLeft = '',
   footerRight = '',
 }) {
@@ -286,6 +289,7 @@ export function buildHospitalBundleWorkbook({
         nio: d.nio,
         periodLabel,
         doctorName: d.doctor_name,
+        showDoctorSubtitle: d.showDoctorSubtitle ?? showDoctorSubtitle,
         showDoctorFooter: d.showDoctorFooter ?? showDoctorFooter,
         doctorFooterText: d.doctorFooterText || d.doctor_name || '',
         footerLeft: d.footerLeft ?? footerLeft,

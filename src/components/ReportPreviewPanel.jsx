@@ -30,7 +30,7 @@ export default function ReportPreviewPanel({
   hospital,
   periodLabel,
   discountPct,
-  showDoctorFooter = true,
+  showDoctorFooter = false,
   onToggleDoctorFooter,
   onUpdateDoctorPage,
   onResetDoctorPage,
@@ -84,7 +84,7 @@ export default function ReportPreviewPanel({
       periodLabel: recap.period_label,
       doctorName: recap.doctor_name,
       showDoctorSubtitle,
-      showDoctorFooter: recap.show_doctor_footer !== false,
+      showDoctorFooter: Boolean(recap.show_doctor_footer),
       doctorFooterText: recap.doctor_footer_text || recap.doctor_name || '',
       items: (recap.items || []).map((it, idx) => ({
         line_no: it.line_no ?? idx + 1,
@@ -106,7 +106,7 @@ export default function ReportPreviewPanel({
     const prepared = visiblePages.map((p) => ({
       ...p,
       showDoctorSubtitle,
-      showDoctorFooter: p.showDoctorFooter !== false && showDoctorFooter,
+      showDoctorFooter: Boolean(showDoctorFooter && p.showDoctorFooter !== false),
     }));
 
     if (includeHospitalSummary && prepared.length > 1) {
@@ -152,7 +152,8 @@ export default function ReportPreviewPanel({
     try {
       const prepared = visiblePages.map((p) => ({
         ...p,
-        showDoctorFooter: p.showDoctorFooter !== false && showDoctorFooter,
+        showDoctorSubtitle,
+        showDoctorFooter: Boolean(showDoctorFooter && p.showDoctorFooter !== false),
       }));
 
       if (includeHospitalSummary && prepared.length > 1) {
@@ -172,6 +173,7 @@ export default function ReportPreviewPanel({
             grandTotalValue: prepared.reduce((s, p) => s + Number(p.totalValue || 0), 0),
             grandTotalBt: prepared.reduce((s, p) => s + Number(p.totalBt || 0), 0),
             includeSummarySheets: true,
+            showDoctorSubtitle,
             showDoctorFooter,
           },
           `${safeName}.xlsx`
@@ -374,7 +376,7 @@ export default function ReportPreviewPanel({
                 onChange={(e) => onToggleDoctorFooter(e.target.checked)}
                 className="rounded border-slate-300 text-blue-600"
               />
-              Nama Dokter di Footer PDF
+              Nama Dokter di Footer (PDF &amp; Excel)
             </label>
             <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
               <input
@@ -383,7 +385,7 @@ export default function ReportPreviewPanel({
                 onChange={(e) => setShowDoctorSubtitle(e.target.checked)}
                 className="rounded border-slate-300 text-blue-600"
               />
-              Nama Dokter di Atas Tabel
+              Nama Dokter di Atas Tabel (PDF &amp; Excel)
             </label>
             {visiblePages.length > 1 && (
               <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">

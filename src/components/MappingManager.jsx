@@ -22,6 +22,7 @@ export default function MappingManager({
   mappings,
   onSaveMapping,
   onDeleteMapping,
+  onDeleteIgnoredMappings,
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all | mapped | ignored
@@ -159,14 +160,26 @@ export default function MappingManager({
             </span>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" />
-          Tambah Nama Obat RS
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {counts.ignored > 0 && onDeleteIgnoredMappings && (
+            <button
+              type="button"
+              onClick={() => onDeleteIgnoredMappings(selectedHospitalId)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Reset Status Diabaikan ({counts.ignored})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" />
+            Tambah Nama Obat RS
+          </button>
+        </div>
       </div>
 
       {/* Filter & Search */}
